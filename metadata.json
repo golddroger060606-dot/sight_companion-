@@ -1,0 +1,6 @@
+{
+  "name": "Sight Companion - AI Assistive Vision",
+  "description": "Voice-first real-time environmental awareness, smart glasses companion, and agentic assistant for blind and low-vision users.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

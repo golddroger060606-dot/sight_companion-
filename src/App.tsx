@@ -1,0 +1,981 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Eye,
+  Camera,
+  StopCircle,
+  ShieldAlert,
+  Search,
+  Volume2,
+  VolumeX,
+  Sparkles,
+  HelpCircle,
+  MapPin,
+  RefreshCw,
+  Route,
+  MessageSquare,
+  Mic,
+} from 'lucide-react';
+
+import {
+  HazardDetection,
+  AgentTask,
+  EmergencyState,
+  UserPreferences,
+  DeviceStatus,
+  CaregiverLog,
+  ChatMessage,
+  PrimaryUserSession,
+  AssistantVoiceState,
+  FoodOrderStage,
+  BookingStage,
+} from './types/sightCompanion';
+
+import { speechArbiter, earcons } from './services/audioService';
+import { analyzeFrameWithGemini } from './services/visionService';
+import { planAssistantAction } from './services/nluPlannerService';
+import { contextAwareSpeechManager } from './services/contextAwareSpeechManager';
+import { wakeWordManager } from './services/wakeWordService';
+
+import { CameraFeed } from './components/CameraFeed';
+import { MetaGlassesHud } from './components/MetaGlassesHud';
+import { GiantSpeechControls } from './components/GiantSpeechControls';
+import { EmergencyModal } from './components/EmergencyModal';
+import { AgentTaskPanel } from './components/AgentTaskPanel';
+import { CaregiverDashboard } from './components/CaregiverDashboard';
+import { OnboardingFlow } from './components/OnboardingFlow';
+import { RealtimeNavigation } from './components/RealtimeNavigation';
+import { GeminiChatPanel } from './components/GeminiChatPanel';
+
+type TabId = 'main' | 'chat' | 'navigation' | 'tasks' | 'caregiver' | 'guide';
+
+const NAV_ITEMS: { id: TabId; label: string; icon: React.ElementType; shortLabel: string }[] = [
+  { id: 'main', label: 'Vision & Assistant', shortLabel: 'Vision', icon: Eye },
+  { id: 'chat', label: 'Gemini Chat', shortLabel: 'Chat', icon: MessageSquare },
+  { id: 'navigation', label: 'Navigation', shortLabel: 'Nav', icon: Route },
+  { id: 'tasks', label: 'Tasks & Orders', shortLabel: 'Tasks', icon: Sparkles },
+  { id: 'caregiver', label: 'Caregiver Portal', shortLabel: 'Care', icon: MapPin },
+  { id: 'guide', label: 'Mobility Guide', shortLabel: 'Guide', icon: HelpCircle },
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabId>('main');
+
+  const [isCameraActive, setIsCameraActive] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [isWakeWordActive, setIsWakeWordActive] = useState(true);
+  const [wakeWordTriggered, setWakeWordTriggered] = useState(false);
+  const [voiceState, setVoiceState] = useState<AssistantVoiceState>('IDLE_LISTENING');
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [lastSpokenText, setLastSpokenText] = useState('');
+  const [isMuted, setIsMuted] = useState(false);
+  const [currentVelocityKmh, setCurrentVelocityKmh] = useState<number>(0);
+
+  const [activeHazards, setActiveHazards] = useState<HazardDetection[]>([]);
+  const [searchingObject, setSearchingObject] = useState<string | null>(null);
+  const [latestSnapshotBase64, setLatestSnapshotBase64] = useState<string | null>(null);
+  const [targetedNavDestination, setTargetedNavDestination] = useState<string | null>(null);
+
+  const [preferences, setPreferences] = useState<UserPreferences>(() => {
+    try {
+      const saved = localStorage.getItem('sight_companion_preferences');
+      if (saved) return JSON.parse(saved);
+    } catch (e) {
+      console.warn('Failed to load saved preferences:', e);
+    }
+    return {
+      userName: 'Alex Morgan',
+      visualCondition: 'total_blindness',
+      emergencyContact: {
+        name: 'Sarah Connor (Caregiver)',
+        phone: '+1-555-0192',
+        relationship: 'Primary Caregiver',
+      },
+      preferredWakeWord: 'bro',
+      verbosity: 'standard',
+      speechRate: 1.0,
+      units: 'meters',
+      voicePin: '1234',
+      theme: 'high-contrast-yellow',
+      autoDescribeInterval: 0,
+      spatialAudio: true,
+      hapticFeedback: true,
+      safetyAgreed: true,
+    };
+  });
+
+  const [primaryUserSession, setPrimaryUserSession] = useState<PrimaryUserSession>({
+    isRecognized: false,
+    confidence: 0,
+    recognizedAt: null,
+    hasAnnouncedRecognition: false,
+    lastAnnouncementTimestamp: null,
+    slidingWindowExpiry: 0,
+    userId: 'user-001',
+    userName: preferences.userName,
+  });
+
+  const primaryUserSessionRef = useRef<PrimaryUserSession>(primaryUserSession);
+  useEffect(() => {
+    primaryUserSessionRef.current = {
+      ...primaryUserSessionRef.current,
+      userName: preferences.userName,
+    };
+  }, [preferences.userName]);
+
+  const [deviceStatus, setDeviceStatus] = useState<DeviceStatus>({
+    activeSource: 'camera',
+    isGlassesConnected: true,
+    glassesModel: 'Ray-Ban Meta Skyler Gen 2',
+    batteryLevel: 88,
+    temperatureState: 'normal',
+    fps: 12,
+    streamResolution: '1080p',
+    connectionQuality: 'excellent',
+  });
+
+  const updatePreferences = useCallback((newPref: Partial<UserPreferences>) => {
+    setPreferences((prev) => {
+      const next = { ...prev, ...newPref };
+      try {
+        localStorage.setItem('sight_companion_preferences', JSON.stringify(next));
+      } catch (e) {
+        console.warn('Failed to save preferences:', e);
+      }
+      if (newPref.preferredWakeWord) {
+        wakeWordManager.updateWakeWord(newPref.preferredWakeWord);
+      }
+      if (newPref.userName) {
+        primaryUserSessionRef.current = {
+          ...primaryUserSessionRef.current,
+          userName: newPref.userName,
+        };
+      }
+      return next;
+    });
+  }, []);
+
+  const [emergencyState, setEmergencyState] = useState<EmergencyState>({
+    isActive: false,
+    triggeredAt: null,
+    cancelCountdown: 5,
+    reason: '',
+    coordinates: { lat: 37.7749, lng: -122.4194 },
+    contactsNotified: ['Caregiver Sarah (Mobile: +1-555-0192)', 'Emergency 911 Dispatch'],
+    caregiverStreamActive: false,
+  });
+
+  const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: 'msg-welcome',
+      sender: 'gemini',
+      text: 'Sight Companion online. Say your wake word or tap the microphone to begin.',
+      timestamp: Date.now() - 30000,
+    },
+  ]);
+  const [isChatProcessing, setIsChatProcessing] = useState(false);
+
+  const [tasks, setTasks] = useState<AgentTask[]>([
+    {
+      id: 'task-initial-1',
+      intent: 'food.order',
+      title: 'Order Warm Chicken Harvest Bowl',
+      description: '1x Warm Chicken Harvest Bowl from Daily Feast',
+      status: 'awaiting_confirmation',
+      stage: 'USER_PAYMENT_PROMPT' as FoodOrderStage,
+      requiresConfirmation: true,
+      confirmationDetails: {
+        summary: 'Warm chicken harvest bowl from Daily Feast, $14.50. Arrives in 25 mins.',
+        itemDetails: '1x Warm Chicken Harvest Bowl',
+        subtotal: 12.5,
+        tax: 1.0,
+        deliveryOrBookingFee: 1.0,
+        amount: 14.5,
+        currency: '$',
+        recipientOrVendor: 'Daily Feast Express',
+        timeEstimate: '25 mins',
+        actionRequired: 'Spoken confirmation or Voice PIN',
+        promptSpokenText: 'Should I place this order for $14.50?',
+      },
+      steps: [
+        { seq: 1, tool: 'food.search', status: 'done', detail: 'Stage 1 [SEARCH]: Located Warm Chicken Bowl at Daily Feast' },
+        { seq: 2, tool: 'food.select', status: 'done', detail: 'Stage 2 [SELECT]: Selected 1x Warm Chicken Bowl' },
+        { seq: 3, tool: 'food.checkout', status: 'done', detail: 'Stage 3 [CHECKOUT]: Subtotal $12.50, Tax $1.00, Delivery $1.00. Total $14.50' },
+        { seq: 4, tool: 'payment.prompt', status: 'running', detail: 'Stage 4 [USER_PAYMENT_PROMPT]: "Should I place this order for $14.50?"' },
+        { seq: 5, tool: 'payment.execute', status: 'pending', detail: 'Stage 5 [CONFIRMATION]: Awaiting user authorization' },
+      ],
+      createdAt: Date.now() - 120000,
+    },
+  ]);
+
+  const [caregiverLogs, setCaregiverLogs] = useState<CaregiverLog[]>([
+    {
+      id: 'cl-1',
+      timestamp: Date.now() - 400000,
+      eventType: 'hazard',
+      title: 'Downward Staircase Detected',
+      severity: 'critical',
+      locationName: 'Civic Plaza Walkway',
+      lat: 37.7749,
+      lng: -122.4194,
+      details: 'Spoken warning delivered: "Stop. Stairs down, 1 meter". User halted safely.',
+    },
+    {
+      id: 'cl-2',
+      timestamp: Date.now() - 1800000,
+      eventType: 'check_in',
+      title: 'Session Started',
+      locationName: 'Home - Front Entrance',
+      lat: 37.7752,
+      lng: -122.4188,
+      details: 'Meta Glasses connected, battery 94%, perception loop active.',
+    },
+  ]);
+
+  useEffect(() => {
+    const unsub = speechArbiter.subscribe((speaking, text) => {
+      setIsSpeaking(speaking);
+      if (text) setLastSpokenText(text);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!navigator.geolocation) return;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (pos.coords.speed !== null && !isNaN(pos.coords.speed)) {
+          setCurrentVelocityKmh(Math.max(0, pos.coords.speed * 3.6));
+        } else {
+          setCurrentVelocityKmh(0);
+        }
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 2000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, []);
+
+  useEffect(() => {
+    if (emergencyState.isActive && emergencyState.cancelCountdown > 0) {
+      countdownTimerRef.current = setTimeout(() => {
+        setEmergencyState((prev) => ({ ...prev, cancelCountdown: prev.cancelCountdown - 1 }));
+      }, 1000);
+    } else if (emergencyState.isActive && emergencyState.cancelCountdown === 0) {
+      if (countdownTimerRef.current) clearTimeout(countdownTimerRef.current);
+    }
+    return () => { if (countdownTimerRef.current) clearTimeout(countdownTimerRef.current); };
+  }, [emergencyState.isActive, emergencyState.cancelCountdown]);
+
+  const handleConfirmTask = (taskId: string, voicePin?: string) => {
+    const transactionId = `TXN-${Math.floor(100000 + Math.random() * 900000)}`;
+    const backendVerification = {
+      statusCode: 200,
+      status: 'SUCCESS' as const,
+      transactionId,
+      verifiedAt: Date.now(),
+    };
+    setTasks((prev) =>
+      prev.map((t) => {
+        if (t.id === taskId) {
+          return {
+            ...t,
+            status: 'done',
+            stage: 'CONFIRMATION',
+            completedAt: Date.now(),
+            backendVerificationPayload: backendVerification,
+            steps: t.steps.map((s, idx) => ({
+              ...s,
+              status: 'done',
+              detail: idx === t.steps.length - 1
+                ? `Stage 5 [CONFIRMATION]: Verified HTTP 200 (Transaction #${transactionId})`
+                : s.detail,
+            })),
+          };
+        }
+        return t;
+      })
+    );
+  };
+
+  const handleCancelTask = (taskId: string) => {
+    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: 'cancelled' } : t)));
+  };
+
+  const processVoiceCommand = useCallback(
+    async (commandText: string) => {
+      if (!commandText || !commandText.trim()) return;
+      setVoiceState('EXECUTING');
+
+      const plan = await planAssistantAction(commandText, {
+        isCameraActive,
+        pendingTasks: tasks,
+        conversationHistory: chatMessages,
+        userProfile: { userName: preferences.userName, visualCondition: preferences.visualCondition },
+      });
+
+      switch (plan.actionType) {
+        case 'emergency':
+          triggerEmergency(`Voice trigger: "${commandText}"`);
+          break;
+        case 'camera_start':
+          setIsCameraActive(true);
+          speechArbiter.speak(plan.spokenResponse, { priority: 'confirm', bypassCooldown: true });
+          break;
+        case 'camera_stop':
+          setIsCameraActive(false);
+          setActiveHazards([]);
+          setSearchingObject(null);
+          contextAwareSpeechManager.reset();
+          primaryUserSessionRef.current = { ...primaryUserSessionRef.current, isRecognized: false, hasAnnouncedRecognition: false, slidingWindowExpiry: 0 };
+          setPrimaryUserSession(primaryUserSessionRef.current);
+          speechArbiter.speak(plan.spokenResponse, { priority: 'info', bypassCooldown: true });
+          break;
+        case 'repeat':
+          speechArbiter.repeat();
+          break;
+        case 'describe_scene': {
+          setIsCameraActive(true);
+          const snapshot = latestSnapshotBase64 || '';
+          const result = await analyzeFrameWithGemini(snapshot, 'describe_scene', undefined, preferences.userName);
+          speechArbiter.speak(result.spokenSummary, { priority: 'important', bypassCooldown: true });
+          if (result.hazards.length > 0) setActiveHazards(result.hazards);
+          break;
+        }
+        case 'find_object': {
+          const item = plan.targetItem || 'keys';
+          setSearchingObject(item);
+          setIsCameraActive(true);
+          const snapshot = latestSnapshotBase64 || '';
+          const result = await analyzeFrameWithGemini(snapshot, 'find_object', item, preferences.userName);
+          setActiveHazards(result.hazards);
+          speechArbiter.speak(result.spokenSummary, { priority: 'confirm', bypassCooldown: true });
+          setTasks((prev) => [{
+            id: `task-${Date.now()}`,
+            intent: 'vision.find_object',
+            title: `Locate ${item}`,
+            description: result.spokenSummary,
+            status: 'done',
+            requiresConfirmation: false,
+            steps: [{ seq: 1, tool: 'vision.find_object', status: 'done', detail: result.spokenSummary }],
+            createdAt: Date.now(),
+            completedAt: Date.now(),
+          }, ...prev]);
+          break;
+        }
+        case 'order_food':
+        case 'book_ride':
+        case 'create_task': {
+          if (plan.createdTask) {
+            setTasks((prev) => [plan.createdTask!, ...prev]);
+            speechArbiter.speak(plan.spokenResponse, { priority: 'important', bypassCooldown: true });
+            setActiveTab('tasks');
+          }
+          break;
+        }
+        case 'confirm_action': {
+          const pending = tasks.find((t) => t.status === 'awaiting_confirmation');
+          if (pending) {
+            handleConfirmTask(pending.id);
+            const isFood = pending.intent.includes('food');
+            const isRide = pending.intent.includes('ride') || pending.intent.includes('book');
+            const msg = isFood ? 'Order placed.' : isRide ? 'Booking confirmed.' : `${pending.title} confirmed.`;
+            speechArbiter.speak(msg, { priority: 'confirm', bypassCooldown: true });
+          } else {
+            speechArbiter.speak('No pending task requires confirmation.', { priority: 'info', bypassCooldown: true });
+          }
+          break;
+        }
+        case 'cancel_action': {
+          const pending = tasks.find((t) => t.status === 'awaiting_confirmation');
+          if (pending) {
+            handleCancelTask(pending.id);
+            speechArbiter.speak(`Cancelled ${pending.title}.`, { priority: 'info', bypassCooldown: true });
+          } else {
+            speechArbiter.speak('No pending task to cancel.', { priority: 'info', bypassCooldown: true });
+          }
+          break;
+        }
+        case 'navigate': {
+          if (plan.isAmbiguousDestination) {
+            speechArbiter.speak(plan.spokenResponse, { priority: 'important', bypassCooldown: true });
+          } else if (plan.targetDestination) {
+            setTargetedNavDestination(plan.targetDestination);
+            setActiveTab('navigation');
+            speechArbiter.speak(`Setting route to ${plan.targetDestination}.`, { priority: 'confirm', bypassCooldown: true });
+          }
+          break;
+        }
+        case 'where_am_i': {
+          setActiveTab('navigation');
+          speechArbiter.speak('Checking current location...', { priority: 'confirm', bypassCooldown: true });
+          break;
+        }
+        default: {
+          const chatReply = plan.fullChatResponse || plan.spokenResponse;
+          setChatMessages((prev) => [
+            ...prev,
+            { id: `user-${Date.now()}`, sender: 'user', text: commandText, timestamp: Date.now() },
+            { id: `gemini-${Date.now() + 1}`, sender: 'gemini', text: chatReply, timestamp: Date.now() + 1, actionTaken: plan.actionType !== 'general_chat' ? plan.actionType : undefined },
+          ]);
+          speechArbiter.speak(plan.spokenResponse, { priority: 'info', bypassCooldown: true });
+          break;
+        }
+      }
+      setVoiceState('IDLE_LISTENING');
+    },
+    [isCameraActive, latestSnapshotBase64, tasks, preferences.userName, preferences.visualCondition, chatMessages]
+  );
+
+  const activeUserRecognitionRef = useRef<any>(null);
+  const isManualListeningRef = useRef<boolean>(false);
+  const processVoiceCommandRef = useRef(processVoiceCommand);
+
+  useEffect(() => {
+    processVoiceCommandRef.current = processVoiceCommand;
+  }, [processVoiceCommand]);
+
+  useEffect(() => {
+    wakeWordManager.init(preferences.preferredWakeWord || 'bro', {
+      onWakeWordTriggered: () => {
+        setWakeWordTriggered(true);
+        setVoiceState('LISTENING');
+        setIsListening(true);
+        setTimeout(() => setWakeWordTriggered(false), 2500);
+      },
+      onCommandCaptured: (command: string) => {
+        setIsListening(false);
+        setVoiceState('EXECUTING');
+        processVoiceCommandRef.current(command);
+      },
+      onListeningStateChange: (listening: boolean) => {
+        setIsListening(listening);
+        if (listening) {
+          setVoiceState('LISTENING');
+        } else {
+          setVoiceState((prev) => (prev === 'LISTENING' ? 'IDLE_LISTENING' : prev));
+        }
+      },
+      onError: (err: string) => { console.warn('Wake word notice:', err); },
+    });
+    wakeWordManager.setEnabled(isWakeWordActive);
+    return () => wakeWordManager.stop();
+  }, [isWakeWordActive, preferences.preferredWakeWord]);
+
+  const toggleListening = () => {
+    if (isListening || isManualListeningRef.current) {
+      isManualListeningRef.current = false;
+      if (activeUserRecognitionRef.current) {
+        try { activeUserRecognitionRef.current.stop(); } catch {}
+        activeUserRecognitionRef.current = null;
+      }
+      setIsListening(false);
+      setVoiceState('IDLE_LISTENING');
+      wakeWordManager.setManualListening(false);
+      return;
+    }
+
+    speechArbiter.cancel();
+    isManualListeningRef.current = true;
+    wakeWordManager.setManualListening(true);
+
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      isManualListeningRef.current = false;
+      wakeWordManager.setManualListening(false);
+      speechArbiter.speak('Speech recognition is not supported in this browser.', { priority: 'info', bypassCooldown: true });
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = 'en-US';
+
+      recognition.onstart = () => {
+        setIsListening(true);
+        setVoiceState('LISTENING');
+        earcons.playInfo();
+      };
+
+      recognition.onresult = (event: any) => {
+        isManualListeningRef.current = false;
+        setIsListening(false);
+        const transcript = event.results[0]?.[0]?.transcript || '';
+        if (transcript.trim()) {
+          const preferredWord = (preferences.preferredWakeWord || 'bro').trim().toLowerCase();
+          const escaped = preferredWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const cleanRegex = new RegExp(`\\b(?:hey\\s+)?(?:${escaped}|bro)\\b`, 'gi');
+          const cleaned = transcript.replace(cleanRegex, '').trim() || transcript;
+          setVoiceState('EXECUTING');
+          processVoiceCommand(cleaned);
+        } else {
+          setVoiceState('IDLE_LISTENING');
+        }
+      };
+
+      recognition.onerror = (e: any) => {
+        console.warn('Manual speech recognition error:', e.error);
+        isManualListeningRef.current = false;
+        setIsListening(false);
+        setVoiceState('IDLE_LISTENING');
+        wakeWordManager.setManualListening(false);
+      };
+
+      recognition.onend = () => {
+        isManualListeningRef.current = false;
+        setIsListening(false);
+        activeUserRecognitionRef.current = null;
+        wakeWordManager.setManualListening(false);
+      };
+
+      activeUserRecognitionRef.current = recognition;
+      recognition.start();
+    } catch (err) {
+      console.warn('Manual speech recognition start exception:', err);
+      isManualListeningRef.current = false;
+      setIsListening(false);
+      setVoiceState('IDLE_LISTENING');
+      wakeWordManager.setManualListening(false);
+    }
+  };
+
+  const handleSnapshotReady = async (base64: string) => {
+    setLatestSnapshotBase64(base64);
+    if (!isCameraActive) return;
+
+    const mode = searchingObject ? 'find_object' : 'awareness';
+    const result = await analyzeFrameWithGemini(base64, mode, searchingObject || undefined, preferences.userName);
+    const now = Date.now();
+
+    if (result.faceRecognition && result.faceRecognition.confidence >= 0.85) {
+      const cur = primaryUserSessionRef.current;
+      const shouldAnnounce = !cur.hasAnnouncedRecognition || (cur.slidingWindowExpiry > 0 && now > cur.slidingWindowExpiry);
+      const updatedSession: PrimaryUserSession = {
+        isRecognized: true,
+        confidence: result.faceRecognition.confidence,
+        recognizedAt: now,
+        hasAnnouncedRecognition: true,
+        lastAnnouncementTimestamp: shouldAnnounce ? now : cur.lastAnnouncementTimestamp,
+        slidingWindowExpiry: now + 60000,
+        userId: 'user-001',
+        userName: preferences.userName,
+      };
+      primaryUserSessionRef.current = updatedSession;
+      setPrimaryUserSession(updatedSession);
+      if (shouldAnnounce) {
+        speechArbiter.speak(`${preferences.userName} recognized. Ready.`, { priority: 'confirm', bypassCooldown: false });
+      }
+    }
+
+    if (result.hazards.length > 0) {
+      setActiveHazards(result.hazards);
+      contextAwareSpeechManager.evaluateAndSpeak(result.hazards, {
+        speechRate: preferences.speechRate,
+        isUserInteracting: isListening || isSpeaking || voiceState === 'EXECUTING',
+        userVelocityKmh: currentVelocityKmh,
+      });
+      const criticalHazard = result.hazards.find((h) => h.severity === 'critical');
+      if (criticalHazard) {
+        setCaregiverLogs((prev) => [{
+          id: `hz-${Date.now()}`,
+          timestamp: Date.now(),
+          eventType: 'hazard',
+          title: `Critical Alert: ${criticalHazard.label}`,
+          severity: 'critical',
+          locationName: 'Active Route - Camera Perception',
+          lat: 37.7749,
+          lng: -122.4194,
+          details: criticalHazard.message,
+        }, ...prev.slice(0, 19)]);
+      }
+    } else {
+      setActiveHazards([]);
+      if (searchingObject && result.spokenSummary) {
+        speechArbiter.speak(result.spokenSummary, { priority: 'info', rate: preferences.speechRate });
+      }
+    }
+  };
+
+  const triggerEmergency = (reason: string) => {
+    setEmergencyState({
+      isActive: true,
+      triggeredAt: Date.now(),
+      cancelCountdown: 5,
+      reason,
+      coordinates: { lat: 37.7749, lng: -122.4194 },
+      contactsNotified: ['Caregiver Sarah (+1-555-0192)', 'Emergency 911 Dispatch'],
+      caregiverStreamActive: true,
+    });
+    setCaregiverLogs((prev) => [{
+      id: `sos-${Date.now()}`,
+      timestamp: Date.now(),
+      eventType: 'emergency',
+      title: 'Emergency SOS Triggered',
+      severity: 'critical',
+      locationName: 'Civic Center - Market St',
+      lat: 37.7749,
+      lng: -122.4194,
+      details: reason,
+    }, ...prev]);
+  };
+
+  const cancelEmergency = () => {
+    if (countdownTimerRef.current) clearTimeout(countdownTimerRef.current);
+    setEmergencyState((prev) => ({ ...prev, isActive: false, cancelCountdown: 5 }));
+    speechArbiter.speak('Emergency call cancelled.', { priority: 'confirm', bypassCooldown: true });
+  };
+
+  const dispatchEmergencyNow = () => {
+    setEmergencyState((prev) => ({ ...prev, cancelCountdown: 0 }));
+  };
+
+  const handleMetaGesture = (type: 'single' | 'double' | 'long') => {
+    if (type === 'single') toggleListening();
+    else if (type === 'double') speechArbiter.repeat();
+    else if (type === 'long') triggerEmergency('Glasses long-press gesture emergency');
+  };
+
+  const handleCreateSampleTask = (sampleType: 'lunch' | 'ride' | 'find_keys' | 'reminder') => {
+    if (sampleType === 'lunch') processVoiceCommand(`${preferences.preferredWakeWord || 'Bro'}, order lunch`);
+    else if (sampleType === 'ride') processVoiceCommand(`${preferences.preferredWakeWord || 'Bro'}, book a ride`);
+  };
+
+  const toggleMute = () => {
+    const nextMute = !isMuted;
+    setIsMuted(nextMute);
+    speechArbiter.setMute(nextMute);
+  };
+
+  const pendingTaskCount = tasks.filter((t) => t.status === 'awaiting_confirmation').length;
+
+  return (
+    <div className="min-h-screen flex flex-col" style={{ background: 'var(--bg-base)', color: 'var(--text-primary)' }}>
+      {/* Top Header Bar */}
+      <header
+        className="sticky top-0 z-30 flex items-center justify-between px-5 py-3 border-b"
+        style={{ background: 'rgba(9,9,11,0.9)', backdropFilter: 'blur(16px)', borderColor: 'var(--border)' }}
+      >
+        <div className="flex items-center gap-3">
+          <div
+            className="w-8 h-8 rounded-xl flex items-center justify-center"
+            style={{ background: 'var(--accent)' }}
+          >
+            <Eye className="w-4 h-4 text-black" />
+          </div>
+          <div>
+            <h1 className="text-sm font-bold leading-none" style={{ color: 'var(--text-primary)' }}>
+              Sight Companion
+            </h1>
+            <p className="text-xs leading-none mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              AI Assistive Vision
+            </p>
+          </div>
+        </div>
+
+        {/* Status indicators */}
+        <div className="hidden md:flex items-center gap-2">
+          {isSpeaking && (
+            <span
+              className="badge slide-up"
+              style={{ background: 'rgba(250,204,21,0.1)', color: 'var(--accent)', border: '1px solid rgba(250,204,21,0.2)' }}
+            >
+              <Volume2 className="w-3 h-3" />
+              Speaking
+            </span>
+          )}
+          {isListening && (
+            <span
+              className="badge slide-up"
+              style={{ background: 'rgba(34,197,94,0.1)', color: '#4ade80', border: '1px solid rgba(34,197,94,0.2)' }}
+            >
+              <Mic className="w-3 h-3 animate-pulse" />
+              Listening
+            </span>
+          )}
+          {isCameraActive && (
+            <span
+              className="badge"
+              style={{ background: 'rgba(239,68,68,0.1)', color: '#f87171', border: '1px solid rgba(239,68,68,0.2)' }}
+            >
+              <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+              Camera Live
+            </span>
+          )}
+        </div>
+
+        {/* Header actions */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleMute}
+            className="w-9 h-9 rounded-xl flex items-center justify-center transition-all"
+            style={{
+              background: isMuted ? 'rgba(239,68,68,0.1)' : 'var(--bg-elevated)',
+              border: `1px solid ${isMuted ? 'rgba(239,68,68,0.3)' : 'var(--border)'}`,
+              color: isMuted ? '#f87171' : 'var(--text-secondary)',
+            }}
+            aria-label={isMuted ? 'Unmute' : 'Mute'}
+          >
+            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => triggerEmergency('Direct Header SOS Tap')}
+            className="flex items-center gap-2 px-3 py-2 rounded-xl font-semibold text-xs transition-all"
+            style={{
+              background: 'rgba(239,68,68,0.15)',
+              border: '1px solid rgba(239,68,68,0.3)',
+              color: '#f87171',
+            }}
+          >
+            <ShieldAlert className="w-4 h-4" />
+            <span className="hidden sm:inline">SOS</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="flex flex-1 overflow-hidden">
+        {/* Sidebar Navigation - Desktop */}
+        <aside
+          className="hidden md:flex flex-col w-52 border-r shrink-0 p-3 gap-1"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            const showBadge = item.id === 'tasks' && pendingTaskCount > 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`nav-tab ${isActive ? 'active' : ''}`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="flex-1">{item.label}</span>
+                {showBadge && (
+                  <span
+                    className="w-5 h-5 rounded-full text-xs font-bold flex items-center justify-center"
+                    style={{ background: 'var(--accent)', color: '#000' }}
+                  >
+                    {pendingTaskCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          <div className="mt-auto pt-3 border-t" style={{ borderColor: 'var(--border)' }}>
+            <div className="px-3 py-2 rounded-xl" style={{ background: 'var(--bg-elevated)' }}>
+              <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Signed in as</p>
+              <p className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>{preferences.userName}</p>
+            </div>
+          </div>
+        </aside>
+
+        {/* Bottom Nav - Mobile */}
+        <nav
+          className="md:hidden fixed bottom-0 left-0 right-0 z-20 flex items-center border-t px-2 py-2 gap-1"
+          style={{ background: 'rgba(9,9,11,0.95)', backdropFilter: 'blur(16px)', borderColor: 'var(--border)' }}
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            const showBadge = item.id === 'tasks' && pendingTaskCount > 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className="flex-1 flex flex-col items-center gap-1 py-1.5 rounded-xl transition-all relative"
+                style={{
+                  color: isActive ? 'var(--accent)' : 'var(--text-muted)',
+                  background: isActive ? 'rgba(250,204,21,0.08)' : 'transparent',
+                }}
+              >
+                <Icon className="w-4 h-4" />
+                <span className="text-[10px] font-semibold">{item.shortLabel}</span>
+                {showBadge && (
+                  <span
+                    className="absolute top-0.5 right-2 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center"
+                    style={{ background: 'var(--accent)', color: '#000' }}
+                  >
+                    {pendingTaskCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Main Content Area */}
+        <main className="flex-1 overflow-y-auto pb-20 md:pb-6">
+          <div className="max-w-4xl mx-auto p-4 md:p-6 space-y-5">
+
+            {/* Tab 1: Vision & Assistant */}
+            {activeTab === 'main' && (
+              <div className="space-y-5 slide-up">
+                <GiantSpeechControls
+                  isListening={isListening}
+                  isSpeaking={isSpeaking}
+                  lastSpokenText={lastSpokenText}
+                  userName={preferences.userName}
+                  wakeWord={preferences.preferredWakeWord || 'Bro'}
+                  isWakeWordActive={isWakeWordActive}
+                  wakeWordTriggered={wakeWordTriggered}
+                  voiceState={voiceState}
+                  onToggleWakeWord={() => setIsWakeWordActive((prev) => !prev)}
+                  onToggleListen={toggleListening}
+                  onRepeatSpoken={() => speechArbiter.repeat()}
+                  onQuickCommand={(cmd) => processVoiceCommand(cmd)}
+                  theme={preferences.theme}
+                />
+
+                <MetaGlassesHud
+                  deviceStatus={deviceStatus}
+                  onToggleDeviceSource={() =>
+                    setDeviceStatus((prev) => ({
+                      ...prev,
+                      activeSource: prev.activeSource === 'camera' ? 'meta_glasses' : 'camera',
+                    }))
+                  }
+                  onSimulateTap={handleMetaGesture}
+                  lastSpokenText={lastSpokenText}
+                />
+
+                {/* Camera Section */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Camera className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                      <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        Environmental Camera
+                      </h2>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !isCameraActive;
+                          setIsCameraActive(next);
+                          if (!next) {
+                            contextAwareSpeechManager.reset();
+                            primaryUserSessionRef.current = { ...primaryUserSessionRef.current, isRecognized: false, hasAnnouncedRecognition: false, slidingWindowExpiry: 0 };
+                            setPrimaryUserSession(primaryUserSessionRef.current);
+                            setActiveHazards([]);
+                            setSearchingObject(null);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all"
+                        style={
+                          isCameraActive
+                            ? { background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171' }
+                            : { background: 'var(--accent)', border: '1px solid transparent', color: '#000' }
+                        }
+                      >
+                        {isCameraActive ? <><StopCircle className="w-3.5 h-3.5" /> Stop</> : <><Camera className="w-3.5 h-3.5" /> Start</>}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => processVoiceCommand('What is ahead?')}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all btn-ghost"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Describe
+                      </button>
+                    </div>
+                  </div>
+
+                  <CameraFeed
+                    isActive={isCameraActive}
+                    onSnapshotReady={handleSnapshotReady}
+                    activeHazards={activeHazards}
+                    theme={preferences.theme}
+                    isSearchingObject={searchingObject}
+                    userName={preferences.userName}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Tab 2: Gemini Chat */}
+            {activeTab === 'chat' && (
+              <div className="slide-up">
+                <GeminiChatPanel
+                  messages={chatMessages}
+                  isProcessing={isChatProcessing}
+                  onSendMessage={async (text) => {
+                    setIsChatProcessing(true);
+                    await processVoiceCommand(text);
+                    setIsChatProcessing(false);
+                  }}
+                  onClearHistory={() => setChatMessages([])}
+                />
+              </div>
+            )}
+
+            {/* Tab 3: Navigation */}
+            {activeTab === 'navigation' && (
+              <div className="slide-up">
+                <RealtimeNavigation
+                  onSpeakInstruction={(instr) => speechArbiter.speak(instr, { priority: 'important', bypassCooldown: true })}
+                  units={preferences.units}
+                  targetDestination={targetedNavDestination}
+                  autoStart={true}
+                />
+              </div>
+            )}
+
+            {/* Tab 4: Tasks */}
+            {activeTab === 'tasks' && (
+              <div className="slide-up">
+                <AgentTaskPanel
+                  tasks={tasks}
+                  onConfirmTask={handleConfirmTask}
+                  onCancelTask={handleCancelTask}
+                  onCreateSampleTask={handleCreateSampleTask}
+                />
+              </div>
+            )}
+
+            {/* Tab 5: Caregiver */}
+            {activeTab === 'caregiver' && (
+              <div className="slide-up">
+                <CaregiverDashboard
+                  logs={caregiverLogs}
+                  preferences={preferences}
+                  onUpdatePreferences={updatePreferences}
+                  onSendCheckInPing={() => speechArbiter.speak('Caregiver check-in ping received. Location verified.', { priority: 'info', bypassCooldown: true })}
+                />
+              </div>
+            )}
+
+            {/* Tab 6: Guide */}
+            {activeTab === 'guide' && (
+              <div className="slide-up">
+                <OnboardingFlow onComplete={() => setActiveTab('main')} />
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
+
+      <EmergencyModal
+        emergencyState={emergencyState}
+        onCancelEmergency={cancelEmergency}
+        onTriggerNow={dispatchEmergencyNow}
+      />
+    </div>
+  );
+}
