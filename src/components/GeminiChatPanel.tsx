@@ -81,10 +81,11 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
           <button
             type="button"
             onClick={onClearHistory}
-            className="w-8 h-8 rounded-lg flex items-center justify-center transition-all btn-ghost"
+            className="min-w-[44px] min-h-[44px] rounded-lg flex items-center justify-center transition-all btn-ghost"
+            aria-label="Clear chat history"
             title="Clear history"
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-4 h-4" aria-hidden="true" />
           </button>
         )}
       </div>
@@ -176,11 +177,12 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
                   {msg.sender === 'gemini' && (
                     <button
                       type="button"
-                      onClick={() => speechArbiter.speak(msg.text, { priority: 'info', bypassCooldown: true })}
-                      className="p-1 rounded flex items-center gap-1 transition-all opacity-60 hover:opacity-100"
+                      onClick={() => speechArbiter.speak(msg.text, { priority: 'important', bypassCooldown: true })}
+                      className="p-2 min-w-[44px] min-h-[44px] rounded flex items-center justify-center transition-all opacity-80 hover:opacity-100"
+                      aria-label="Read Gemini message aloud"
                       title="Read aloud"
                     >
-                      <Volume2 className="w-3 h-3" style={{ color: 'var(--accent)' }} />
+                      <Volume2 className="w-4 h-4" style={{ color: 'var(--accent)' }} aria-hidden="true" />
                     </button>
                   )}
                 </div>

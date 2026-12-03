@@ -19,6 +19,7 @@ interface CaregiverDashboardProps {
   onUpdatePreferences: (pref: Partial<UserPreferences>) => void;
   onSavePreferences?: () => void;
   onSendCheckInPing: () => void;
+  onOpenDiagnostics?: () => void;
 }
 
 export const CaregiverDashboard: React.FC<CaregiverDashboardProps> = ({
@@ -27,6 +28,7 @@ export const CaregiverDashboard: React.FC<CaregiverDashboardProps> = ({
   onUpdatePreferences,
   onSavePreferences,
   onSendCheckInPing,
+  onOpenDiagnostics,
 }) => {
   const [saveToast, setSaveToast] = useState(false);
 
@@ -84,6 +86,16 @@ export const CaregiverDashboard: React.FC<CaregiverDashboardProps> = ({
             <Radio className="w-3.5 h-3.5 animate-pulse" style={{ color: 'var(--accent)' }} />
             Check-in
           </button>
+          {onOpenDiagnostics && (
+            <button
+              type="button"
+              onClick={onOpenDiagnostics}
+              className="btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Activity className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+              Diagnostics
+            </button>
+          )}
         </div>
       </div>
 
@@ -111,30 +123,30 @@ export const CaregiverDashboard: React.FC<CaregiverDashboardProps> = ({
             { label: 'Voice PIN', value: preferences.voicePin || '1234', placeholder: '1234', onChange: (v: string) => onUpdatePreferences({ voicePin: v }), type: 'password', maxLength: 4 },
           ].map(({ label, value, placeholder, onChange, type, maxLength }: any) => (
             <div key={label}>
-              <label className="text-[10px] uppercase font-medium block mb-1.5" style={{ color: 'var(--text-muted)' }}>
+              <label htmlFor={`cg-field-${label.toLowerCase().replace(/\s+/g, '-')}`} className="text-[11px] uppercase font-semibold block mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 {label}
               </label>
               <input
+                id={`cg-field-${label.toLowerCase().replace(/\s+/g, '-')}`}
                 type={type || 'text'}
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 placeholder={placeholder}
                 maxLength={maxLength}
-                className="w-full px-3 py-2 rounded-lg text-xs outline-none transition-all"
-                style={inputStyle}
+                className="input-field w-full px-3 py-2 text-xs"
               />
             </div>
           ))}
 
           <div>
-            <label className="text-[10px] uppercase font-medium block mb-1.5" style={{ color: 'var(--text-muted)' }}>
+            <label htmlFor="cg-visual-condition" className="text-[11px] uppercase font-semibold block mb-1.5" style={{ color: 'var(--text-secondary)' }}>
               Visual Condition
             </label>
             <select
+              id="cg-visual-condition"
               value={preferences.visualCondition || 'total_blindness'}
               onChange={(e) => onUpdatePreferences({ visualCondition: e.target.value as any })}
-              className="w-full px-3 py-2 rounded-lg text-xs outline-none transition-all"
-              style={inputStyle}
+              className="input-field w-full px-3 py-2 text-xs"
             >
               <option value="total_blindness">Total Blindness</option>
               <option value="low_vision">Low Vision</option>
@@ -150,17 +162,17 @@ export const CaregiverDashboard: React.FC<CaregiverDashboardProps> = ({
         className="rounded-xl p-4"
         style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
       >
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
-            <label className="text-[10px] uppercase font-medium flex items-center gap-1 mb-1.5" style={{ color: 'var(--text-muted)' }}>
-              <Sliders className="w-3 h-3" />
+            <label htmlFor="pref-verbosity" className="text-[11px] uppercase font-semibold flex items-center gap-1 mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
               Verbosity
             </label>
             <select
+              id="pref-verbosity"
               value={preferences.verbosity}
               onChange={(e) => onUpdatePreferences({ verbosity: e.target.value as UserPreferences['verbosity'] })}
-              className="w-full px-3 py-2 rounded-lg text-xs outline-none transition-all"
-              style={inputStyle}
+              className="input-field w-full px-3 py-2 text-xs"
             >
               <option value="minimal">Minimal</option>
               <option value="standard">Standard</option>
@@ -169,36 +181,89 @@ export const CaregiverDashboard: React.FC<CaregiverDashboardProps> = ({
           </div>
 
           <div>
-            <label className="text-[10px] uppercase font-medium flex items-center gap-1 mb-1.5" style={{ color: 'var(--text-muted)' }}>
-              <Activity className="w-3 h-3" />
-              Speech Rate: {preferences.speechRate}x
+            <label htmlFor="pref-speech-rate" className="text-[11px] uppercase font-semibold flex items-center gap-1 mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+              Speech Rate: {preferences.speechRate.toFixed(1)}x
             </label>
             <input
+              id="pref-speech-rate"
               type="range"
-              min="0.8"
+              min="0.7"
               max="1.5"
               step="0.1"
               value={preferences.speechRate}
               onChange={(e) => onUpdatePreferences({ speechRate: parseFloat(e.target.value) })}
-              className="w-full accent-yellow-400"
+              className="w-full min-h-[44px] accent-yellow-400"
             />
           </div>
 
           <div>
-            <label className="text-[10px] uppercase font-medium flex items-center gap-1 mb-1.5" style={{ color: 'var(--text-muted)' }}>
-              <ShieldCheck className="w-3 h-3" />
+            <label htmlFor="pref-units" className="text-[11px] uppercase font-semibold flex items-center gap-1 mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
               Units
             </label>
             <select
+              id="pref-units"
               value={preferences.units}
               onChange={(e) => onUpdatePreferences({ units: e.target.value as UserPreferences['units'] })}
-              className="w-full px-3 py-2 rounded-lg text-xs outline-none transition-all"
-              style={inputStyle}
+              className="input-field w-full px-3 py-2 text-xs"
             >
-              <option value="meters">Meters</option>
+              <option value="meters">Metres</option>
               <option value="steps">Steps</option>
               <option value="feet">Feet</option>
             </select>
+          </div>
+
+          <div>
+            <label htmlFor="pref-theme" className="text-[11px] uppercase font-semibold flex items-center gap-1 mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
+              Contrast Theme
+            </label>
+            <select
+              id="pref-theme"
+              value={preferences.theme}
+              onChange={(e) => onUpdatePreferences({ theme: e.target.value as UserPreferences['theme'] })}
+              className="input-field w-full px-3 py-2 text-xs"
+            >
+              <option value="high-contrast-yellow">High Contrast Yellow</option>
+              <option value="high-contrast-white">High Contrast White</option>
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+            </select>
+          </div>
+        </div>
+
+        {/* On-Device Privacy Defaults */}
+        <div className="pt-3 mt-3 border-t flex flex-wrap items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+          <span className="text-[11px] uppercase font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+            <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+            On-Device Privacy (Phone-Only Defaults)
+          </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={preferences.keepVideoOnDevice ?? true}
+                onChange={(e) => onUpdatePreferences({ keepVideoOnDevice: e.target.checked })}
+                className="w-4 h-4 accent-yellow-400 cursor-pointer"
+                aria-label="Keep video on phone by default"
+              />
+              <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                Keep Video on Phone
+              </span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={preferences.keepAudioOnDevice ?? true}
+                onChange={(e) => onUpdatePreferences({ keepAudioOnDevice: e.target.checked })}
+                className="w-4 h-4 accent-yellow-400 cursor-pointer"
+                aria-label="Keep audio on phone by default"
+              />
+              <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                Keep Audio on Phone
+              </span>
+            </label>
           </div>
         </div>
       </div>

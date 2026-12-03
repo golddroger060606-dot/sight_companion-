@@ -4,17 +4,19 @@ export type AlertPriority = 'Critical' | 'Important' | 'Ambient';
 
 export interface HazardDetection {
   id: string;
+  trackId?: string;
   label: string;
   category: 'obstacle' | 'vehicle' | 'person' | 'stairs' | 'curb' | 'door' | 'crossing' | 'hazard' | 'item';
   severity: HazardSeverity;
   distanceMeters: number;
+  distanceSource?: DistanceSource;
   direction: 'left' | 'ahead' | 'right' | 'step_up' | 'step_down';
   clockPosition?: number;
   action: 'stop' | 'wait' | 'turn_left' | 'turn_right' | 'continue' | 'step_up' | 'step_down' | 'caution';
   message: string;
   confidence: number;
   timestamp: number;
-  deltaMeters?: number; // Distance change rate
+  deltaMeters?: number;
   isApproaching?: boolean;
   boundingBox?: {
     x: number;
@@ -24,11 +26,71 @@ export interface HazardDetection {
   };
 }
 
+export type VisionDirection = 'left' | 'ahead' | 'right';
+
+export type DistanceSource = 'bbox_estimate' | 'ultrasonic' | 'fused';
+
+export type ExecutionBackend = 'webgpu' | 'wasm-simd-threaded' | 'wasm-simd' | 'initializing' | 'error';
+
+export interface NormalizedBoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface RawYoloDetection {
+  classId: number;
+  label: string;
+  confidence: number;
+  bbox: NormalizedBoundingBox;
+}
+
+export interface TrackedObject {
+  trackId: string;
+  numericId: number;
+  classId: number;
+  label: string;
+  confidence: number;
+  bbox: NormalizedBoundingBox;
+  direction: VisionDirection;
+  clockPosition: number;
+  distanceMeters: number;
+  distanceSource: DistanceSource;
+  isApproaching: boolean;
+  approachRateMps: number;
+  severity: 'critical' | 'important' | 'info';
+  framesTracked: number;
+  lastSeenAt: number;
+}
+
+export interface DetectorMetrics {
+  fps: number;
+  inferenceMs: number;
+  backend: ExecutionBackend;
+  inputSize: number;
+  modelInputSize: number;
+  reducedPerformanceMode: boolean;
+  isDynamicInput: boolean;
+  framesProcessed: number;
+  framesDropped: number;
+  modelLoaded: boolean;
+  statusMessage: string;
+}
+
+export interface UltrasonicReading {
+  distanceMeters: number;
+  timestamp: number;
+  sensorId?: string;
+  beamAngleDeg?: number;
+  confidence?: number;
+  valid?: boolean;
+}
+
 export type AssistantVoiceState = 'IDLE_LISTENING' | 'LISTENING' | 'EXECUTING';
 
-export type FoodOrderStage = 'SEARCH' | 'SELECT' | 'CHECKOUT' | 'USER_PAYMENT_PROMPT' | 'CONFIRMATION';
-
-export type BookingStage = 'SEARCH' | 'SELECT' | 'PREPARE_BOOKING' | 'USER_CONFIRMATION_PROMPT' | 'CONFIRMATION';
+export type FoodOrderStage = string;
+export type BookingStage = string;
 
 export interface ChatMessage {
   id: string;
@@ -114,6 +176,8 @@ export interface UserPreferences {
   autoDescribeInterval: number;
   spatialAudio: boolean;
   hapticFeedback: boolean;
+  keepVideoOnDevice: boolean;
+  keepAudioOnDevice: boolean;
   safetyAgreed: boolean;
 }
 
@@ -146,7 +210,7 @@ export interface PrimaryUserSession {
   recognizedAt: number | null;
   hasAnnouncedRecognition: boolean;
   lastAnnouncementTimestamp: number | null;
-  slidingWindowExpiry: number; // 60s sliding window
+  slidingWindowExpiry: number;
   userId: string;
   userName: string;
 }

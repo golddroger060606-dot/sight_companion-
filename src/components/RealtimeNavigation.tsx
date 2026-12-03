@@ -29,6 +29,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { speechArbiter } from '../services/audioService';
+import { diagnosticsService } from '../services/diagnosticsService';
 import {
   getGoogleMapsApiKey,
   reverseGeocodeLocation,
@@ -124,6 +125,7 @@ export const RealtimeNavigation: React.FC<RealtimeNavigationProps> = ({
   autoStart,
 }) => {
   const apiKey = getGoogleMapsApiKey();
+  const [mapsLoadError, setMapsLoadError] = useState<boolean>(false);
 
   // GPS and Live Location States
   const [currentPosition, setCurrentPosition] = useState<{ lat: number; lng: number } | null>(null);
@@ -658,8 +660,17 @@ export const RealtimeNavigation: React.FC<RealtimeNavigationProps> = ({
 
       {/* Google Map View Area */}
       <div className="w-full h-[360px] sm:h-[420px] rounded-3xl overflow-hidden border-4 border-yellow-400 shadow-2xl relative bg-black">
-        {apiKey ? (
-          <APIProvider apiKey={apiKey}>
+        {apiKey && !mapsLoadError ? (
+          <APIProvider
+            apiKey={apiKey}
+            onError={(err) => {
+              setMapsLoadError(true);
+              diagnosticsService.recordError(
+                'network',
+                `Google Maps failed to initialize (verify HTTP referrer or Android package restriction): ${String(err)}`
+              );
+            }}
+          >
             <Map
               defaultCenter={currentPosition || { lat: 37.7749, lng: -122.4194 }}
               defaultZoom={17}
@@ -700,8 +711,14 @@ export const RealtimeNavigation: React.FC<RealtimeNavigationProps> = ({
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-yellow-400">
             <Globe className="w-12 h-12 mb-2 animate-pulse" />
-            <p className="text-xl font-bold uppercase">Google Maps Platform Initialized</p>
-            <p className="text-xs text-yellow-200/80 mt-1">Live routing coordinates active.</p>
+            <p className="text-xl font-bold uppercase">
+              {mapsLoadError ? 'Maps Key Restricted' : 'Pedestrian Guidance Active'}
+            </p>
+            <p className="text-xs text-yellow-200/80 mt-1 max-w-md">
+              {mapsLoadError
+                ? 'Google Maps could not load. Verify Maps key HTTP referrer / Android package restrictions in Google Cloud Console. Turn-by-turn walking routing remains active.'
+                : 'Configure VITE_GOOGLE_MAPS_API_KEY (restricted by package / HTTP referrer) to enable interactive map view. Pedestrian routing is active.'}
+            </p>
           </div>
         )}
       </div>

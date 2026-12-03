@@ -6,7 +6,7 @@ const getApiKey = () => {
     return process.env.GEMINI_API_KEY;
   }
   if (typeof import.meta !== 'undefined' && import.meta.env) {
-    return import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.GEMINI_API_KEY || '';
+    return import.meta.env.VITE_GEMINI_API_KEY || '';
   }
   return '';
 };
@@ -30,6 +30,10 @@ export interface AssistantPlanResult {
     | 'camera_start'
     | 'camera_stop'
     | 'describe_scene'
+    | 'local_obstacles_summary'
+    | 'system_status'
+    | 'volume_louder'
+    | 'rate_slower'
     | 'find_object'
     | 'emergency'
     | 'order_food'
@@ -63,7 +67,7 @@ export async function planAssistantAction(
   const lower = userInput.trim().toLowerCase();
 
   // Instant local intents for speed and zero latency
-  if (['cancel', 'abort', 'no', 'stop'].includes(lower)) {
+  if (['cancel', 'abort', 'no'].includes(lower)) {
     return {
       intent: 'action.cancel',
       actionType: 'cancel_action',
@@ -87,7 +91,31 @@ export async function planAssistantAction(
     };
   }
 
-  if (lower.includes('stop camera') || lower.includes('close camera') || lower.includes('turn off camera')) {
+  if (lower === 'louder' || lower.includes('speak louder') || lower.includes('volume up')) {
+    return {
+      intent: 'audio.louder',
+      actionType: 'volume_louder',
+      spokenResponse: 'Increasing volume.',
+    };
+  }
+
+  if (lower === 'slower' || lower.includes('speak slower') || lower.includes('slow down')) {
+    return {
+      intent: 'audio.slower',
+      actionType: 'rate_slower',
+      spokenResponse: 'Slowing speech rate.',
+    };
+  }
+
+  if (lower === 'status' || lower.includes('system status') || lower.includes('self test')) {
+    return {
+      intent: 'system.status',
+      actionType: 'system_status',
+      spokenResponse: 'Checking system status.',
+    };
+  }
+
+  if (lower === 'stop' || lower.includes('stop camera') || lower.includes('close camera') || lower.includes('turn off camera')) {
     return {
       intent: 'camera.stop',
       actionType: 'camera_stop',
@@ -95,11 +123,11 @@ export async function planAssistantAction(
     };
   }
 
-  if (lower.includes('start camera') || lower.includes('turn on camera') || lower.includes('open camera')) {
+  if (lower === 'start' || lower.includes('start camera') || lower.includes('turn on camera') || lower.includes('open camera')) {
     return {
       intent: 'camera.start',
       actionType: 'camera_start',
-      spokenResponse: 'Camera active.',
+      spokenResponse: 'Starting camera and local detector.',
     };
   }
 
@@ -111,11 +139,26 @@ export async function planAssistantAction(
     };
   }
 
-  if (lower.includes('what is ahead') || lower.includes("what's ahead") || lower.includes('describe') || lower.includes('look around')) {
+  if (lower.includes('describe the scene') || lower.includes('describe scene') || lower.includes('describe surroundings')) {
     return {
-      intent: 'vision.describe',
+      intent: 'vision.describe_scene',
       actionType: 'describe_scene',
-      spokenResponse: 'Analyzing surroundings ahead.',
+      spokenResponse: 'Requesting optional online scene description.',
+    };
+  }
+
+  if (
+    lower.includes('what is around me') ||
+    lower.includes("what's around me") ||
+    lower.includes('around me') ||
+    lower.includes('what is ahead') ||
+    lower.includes("what's ahead") ||
+    lower.includes('look around')
+  ) {
+    return {
+      intent: 'vision.local_summary',
+      actionType: 'local_obstacles_summary',
+      spokenResponse: 'Checking local obstacle tracker.',
     };
   }
 

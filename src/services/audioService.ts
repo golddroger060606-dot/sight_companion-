@@ -3,7 +3,7 @@
  * Distinct tone signatures:
  * - Critical: sharp short tone (fast, alert, high frequency)
  * - Important: soft double tone (two calm pulses)
- * - Info: gentle rising chime
+ * - Info / Ambient: gentle rising chime
  * - Confirm: rising crisp confirmation tone
  * - Emergency Siren: alternating dual warning tones
  */
@@ -11,7 +11,12 @@
 class EarconManager {
   private ctx: AudioContext | null = null;
 
+  public unlock() {
+    this.initCtx();
+  }
+
   private initCtx() {
+    if (typeof window === 'undefined') return;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -164,8 +169,27 @@ class EarconManager {
 
 export const earcons = new EarconManager();
 
+export type SpeechPriority = 'critical' | 'important' | 'ambient' | 'info' | 'confirm';
+
+interface QueuedSpeechItem {
+  text: string;
+  priority: 'critical' | 'important' | 'ambient';
+  earconKind: SpeechPriority;
+  rate: number;
+}
+
+type SpeechListener = (
+  isSpeaking: boolean,
+  text: string,
+  priority?: 'critical' | 'important' | 'ambient'
+) => void;
+
 /**
- * Speech Arbiter & Voice Output Service
+ * Priority Speech Queue & Voice Output Service
+ *
+ * - critical: immediately interrupts active speech and clears lower-priority queued items
+ * - important (and confirm): waits in bounded queue if currently speaking
+ * - ambient (and non-bypass info): dropped immediately if speech engine is busy
  */
 class SpeechArbiter {
   private lastSpokenMessages: Map<string, number> = new Map();
@@ -173,9 +197,14 @@ class SpeechArbiter {
   private lastSpokenGlobalTime = 0;
   private dedupeCooldownMs = 8000;
   private currentUtterance: SpeechSynthesisUtterance | null = null;
+  private queue: QueuedSpeechItem[] = [];
+  private readonly maxQueueSize = 4;
+
   private isMuted = false;
   private isCurrentlySpeaking = false;
-  private onSpeakingChangeCallbacks: Set<(isSpeaking: boolean, text: string) => void> = new Set();
+  private volume = 0.95;
+  private defaultRate = 1.0;
+  private onSpeakingChangeCallbacks: Set<SpeechListener> = new Set();
 
   public lastSpokenText = '';
 
@@ -185,18 +214,68 @@ class SpeechArbiter {
     }
   }
 
-  public subscribe(cb: (isSpeaking: boolean, text: string) => void) {
-    this.onSpeakingChangeCallbacks.add(cb);
-    return () => this.onSpeakingChangeCallbacks.delete(cb);
+  public unlock() {
+    earcons.unlock();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.getVoices();
+      } catch {}
+    }
   }
 
-  private notify(isSpeaking: boolean, text: string) {
+  public isSpeechSupported(): boolean {
+    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  }
+
+  public subscribe(cb: SpeechListener) {
+    this.onSpeakingChangeCallbacks.add(cb);
+    return () => {
+      this.onSpeakingChangeCallbacks.delete(cb);
+    };
+  }
+
+  private notify(
+    isSpeaking: boolean,
+    text: string,
+    priority?: 'critical' | 'important' | 'ambient'
+  ) {
     this.isCurrentlySpeaking = isSpeaking;
-    this.onSpeakingChangeCallbacks.forEach((cb) => cb(isSpeaking, text));
+    this.onSpeakingChangeCallbacks.forEach((cb) => cb(isSpeaking, text, priority));
   }
 
   public isSpeakingNow(): boolean {
     return this.isCurrentlySpeaking;
+  }
+
+  public getQueueLength(): number {
+    return this.queue.length;
+  }
+
+  public getVolume(): number {
+    return this.volume;
+  }
+
+  public setVolume(vol: number): number {
+    this.volume = Math.max(0.2, Math.min(1.0, Number(vol.toFixed(2))));
+    return this.volume;
+  }
+
+  public louder(): number {
+    const next = this.setVolume(this.volume + 0.15);
+    this.speak(`Volume at ${Math.round(next * 100)} percent.`, {
+      priority: 'important',
+      bypassCooldown: true,
+    });
+    return next;
+  }
+
+  public getRate(): number {
+    return this.defaultRate;
+  }
+
+  public setRate(rate: number): number {
+    this.defaultRate = Math.max(0.65, Math.min(1.6, Number(rate.toFixed(2))));
+    return this.defaultRate;
   }
 
   public setMute(muted: boolean) {
@@ -207,6 +286,7 @@ class SpeechArbiter {
   }
 
   public cancel() {
+    this.queue = [];
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -214,23 +294,38 @@ class SpeechArbiter {
     this.notify(false, '');
   }
 
+  private normalizePriority(
+    priority: SpeechPriority,
+    bypassCooldown: boolean
+  ): 'critical' | 'important' | 'ambient' {
+    if (priority === 'critical') return 'critical';
+    if (priority === 'important' || priority === 'confirm') return 'important';
+    if (priority === 'info' && bypassCooldown) return 'important';
+    return 'ambient';
+  }
+
   public speak(
     text: string,
     options: {
-      priority?: 'critical' | 'important' | 'info' | 'confirm';
+      priority?: SpeechPriority;
       rate?: number;
       bypassCooldown?: boolean;
     } = {}
   ): boolean {
     if (this.isMuted || !text || !text.trim()) return false;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
 
-    const { priority = 'info', rate = 1.05, bypassCooldown = false } = options;
+    const { priority = 'info', rate = this.defaultRate, bypassCooldown = false } = options;
+    const normalizedPriority = this.normalizePriority(priority, bypassCooldown);
     const cleanKey = text.trim().toLowerCase();
     const now = Date.now();
 
+    // Ambient speech is dropped immediately when busy
+    if (normalizedPriority === 'ambient' && (this.isCurrentlySpeaking || this.queue.length > 0)) {
+      return false;
+    }
+
     // Deduplication check
-    if (!bypassCooldown && priority !== 'critical') {
+    if (!bypassCooldown && normalizedPriority !== 'critical') {
       const lastTime = this.lastSpokenMessages.get(cleanKey);
       if (lastTime && now - lastTime < this.dedupeCooldownMs) {
         return false;
@@ -244,21 +339,63 @@ class SpeechArbiter {
     this.lastSpokenGlobalText = cleanKey;
     this.lastSpokenGlobalTime = now;
 
-    // Play earcon cue first
-    if (priority === 'critical') {
+    const item: QueuedSpeechItem = {
+      text: text.trim(),
+      priority: normalizedPriority,
+      earconKind: priority,
+      rate,
+    };
+
+    if (normalizedPriority === 'critical') {
+      // Critical interrupts current utterance and clears lower-priority queued items
+      this.queue = this.queue.filter((q) => q.priority === 'critical');
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      this.currentUtterance = null;
+      this.dispatchUtterance(item);
+      return true;
+    }
+
+    // If idle, speak immediately; if busy, queue important items (bounded)
+    if (!this.isCurrentlySpeaking) {
+      this.dispatchUtterance(item);
+      return true;
+    }
+
+    if (this.queue.some((q) => q.text.toLowerCase() === cleanKey)) {
+      return false;
+    }
+    if (this.queue.length >= this.maxQueueSize) {
+      this.queue.shift();
+    }
+    this.queue.push(item);
+    return true;
+  }
+
+  private dispatchUtterance(item: QueuedSpeechItem) {
+    // Update lastSpokenText & notify listeners even if speechSynthesis is absent (mirrors to aria-live)
+    this.lastSpokenText = item.text;
+
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      this.notify(false, item.text, item.priority);
+      return;
+    }
+
+    if (item.earconKind === 'critical') {
       earcons.playCritical();
-      window.speechSynthesis.cancel();
-    } else if (priority === 'important') {
+    } else if (item.earconKind === 'important') {
       earcons.playImportant();
-    } else if (priority === 'confirm') {
+    } else if (item.earconKind === 'confirm') {
       earcons.playConfirm();
     } else {
       earcons.playInfo();
     }
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = priority === 'critical' ? Math.max(rate, 1.2) : rate;
-    utterance.pitch = priority === 'critical' ? 1.05 : 1.0;
+    const utterance = new SpeechSynthesisUtterance(item.text);
+    utterance.volume = this.volume;
+    utterance.rate = item.priority === 'critical' ? Math.max(item.rate, 1.15) : item.rate;
+    utterance.pitch = item.priority === 'critical' ? 1.05 : 1.0;
 
     const voices = window.speechSynthesis.getVoices();
     const naturalVoice =
@@ -275,33 +412,37 @@ class SpeechArbiter {
       utterance.voice = naturalVoice;
     }
 
+    this.isCurrentlySpeaking = true;
+    this.notify(true, item.text, item.priority);
+
     utterance.onstart = () => {
-      this.lastSpokenText = text;
-      this.notify(true, text);
+      this.lastSpokenText = item.text;
+      this.notify(true, item.text, item.priority);
     };
 
-    utterance.onend = () => {
+    const finish = () => {
       if (this.currentUtterance === utterance) {
         this.currentUtterance = null;
-        this.notify(false, text);
+        this.notify(false, item.text, item.priority);
+        const next = this.queue.shift();
+        if (next) {
+          this.dispatchUtterance(next);
+        }
       }
     };
 
-    utterance.onerror = () => {
-      this.currentUtterance = null;
-      this.notify(false, text);
-    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
 
     this.currentUtterance = utterance;
     window.speechSynthesis.speak(utterance);
-    return true;
   }
 
   public repeat() {
     if (this.lastSpokenText) {
-      this.speak(this.lastSpokenText, { priority: 'info', bypassCooldown: true });
+      this.speak(this.lastSpokenText, { priority: 'important', bypassCooldown: true });
     } else {
-      this.speak('No recent announcement to repeat.', { priority: 'info', bypassCooldown: true });
+      this.speak('No recent announcement to repeat.', { priority: 'important', bypassCooldown: true });
     }
   }
 }

@@ -12,7 +12,7 @@ export const getGoogleMapsApiKey = (): string => {
   if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_GOOGLE_MAPS_API_KEY) {
     return import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
   }
-  return 'AIzaSyBdcQFvi4sspCNJkr2YroM_KuTI9_BqRmE';
+  return '';
 };
 
 export interface RouteStep {
@@ -98,17 +98,19 @@ export function calculateHaversineDistance(
  */
 export async function reverseGeocodeLocation(lat: number, lng: number): Promise<string | null> {
   const apiKey = getGoogleMapsApiKey();
-  try {
-    const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${apiKey}`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.status === 'OK' && data.results && data.results.length > 0) {
-        return data.results[0].formatted_address;
+  if (apiKey) {
+    try {
+      const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${apiKey}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.status === 'OK' && data.results && data.results.length > 0) {
+          return data.results[0].formatted_address;
+        }
       }
+    } catch (err) {
+      console.warn('Google Geocode API fetch failed:', err);
     }
-  } catch (err) {
-    console.warn('Google Geocode API fetch failed:', err);
   }
 
   try {
@@ -139,27 +141,29 @@ export async function geocodeDestination(
   const trimmed = query.trim();
 
   // 1. Google Geocoding API with location biasing
-  try {
-    let url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(trimmed)}&key=${apiKey}`;
-    if (userLocation) {
-      const delta = 0.08;
-      url += `&bounds=${userLocation.lat - delta},${userLocation.lng - delta}|${userLocation.lat + delta},${userLocation.lng + delta}`;
-    }
-
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.status === 'OK' && data.results && data.results.length > 0) {
-        const top = data.results[0];
-        return {
-          lat: top.geometry.location.lat,
-          lng: top.geometry.location.lng,
-          formattedAddress: top.formatted_address,
-        };
+  if (apiKey) {
+    try {
+      let url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(trimmed)}&key=${apiKey}`;
+      if (userLocation) {
+        const delta = 0.08;
+        url += `&bounds=${userLocation.lat - delta},${userLocation.lng - delta}|${userLocation.lat + delta},${userLocation.lng + delta}`;
       }
+
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.status === 'OK' && data.results && data.results.length > 0) {
+          const top = data.results[0];
+          return {
+            lat: top.geometry.location.lat,
+            lng: top.geometry.location.lng,
+            formattedAddress: top.formatted_address,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('Google Geocode destination error:', err);
     }
-  } catch (err) {
-    console.warn('Google Geocode destination error:', err);
   }
 
   // 2. OpenStreetMap Nominatim fallback with location biasing
@@ -234,94 +238,96 @@ export async function fetchPedestrianRoute(
   const apiKey = getGoogleMapsApiKey();
 
   // 1. Google Routes API (New)
-  try {
-    const routesEndpoint = 'https://routes.googleapis.com/directions/v2:computeRoutes';
-    const requestBody = {
-      origin: {
-        location: {
-          latLng: {
-            latitude: origin.lat,
-            longitude: origin.lng,
+  if (apiKey) {
+    try {
+      const routesEndpoint = 'https://routes.googleapis.com/directions/v2:computeRoutes';
+      const requestBody = {
+        origin: {
+          location: {
+            latLng: {
+              latitude: origin.lat,
+              longitude: origin.lng,
+            },
           },
         },
-      },
-      destination: {
-        location: {
-          latLng: {
-            latitude: destination.lat,
-            longitude: destination.lng,
+        destination: {
+          location: {
+            latLng: {
+              latitude: destination.lat,
+              longitude: destination.lng,
+            },
           },
         },
-      },
-      travelMode: 'WALK',
-      computeAlternativeRoutes: false,
-      polylineQuality: 'HIGH_QUALITY',
-      polylineEncoding: 'ENCODED_POLYLINE',
-      units: 'METRIC',
-    };
+        travelMode: 'WALK',
+        computeAlternativeRoutes: false,
+        polylineQuality: 'HIGH_QUALITY',
+        polylineEncoding: 'ENCODED_POLYLINE',
+        units: 'METRIC',
+      };
 
-    const response = await fetch(routesEndpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask':
-          'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration,routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation,routes.legs.steps.endLocation',
-      },
-      body: JSON.stringify(requestBody),
-    });
+      const response = await fetch(routesEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-FieldMask':
+            'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration,routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation,routes.legs.steps.endLocation',
+        },
+        body: JSON.stringify(requestBody),
+      });
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data && data.routes && data.routes.length > 0) {
-        const route = data.routes[0];
-        const leg = route.legs?.[0];
-        const encoded = route.polyline?.encodedPolyline;
-        const polyCoords = encoded ? decodePolyline(encoded) : [origin, destination];
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.routes && data.routes.length > 0) {
+          const route = data.routes[0];
+          const leg = route.legs?.[0];
+          const encoded = route.polyline?.encodedPolyline;
+          const polyCoords = encoded ? decodePolyline(encoded) : [origin, destination];
 
-        const steps: RouteStep[] = (leg?.steps || []).map((st: any) => {
-          const rawText = st.navigationInstruction?.instructions || '';
-          const cleanText = cleanManeuverInstruction(rawText);
-          const maneuver = st.navigationInstruction?.maneuver;
-          const instruction = cleanText || humanizeManeuver(maneuver, 'Continue straight');
+          const steps: RouteStep[] = (leg?.steps || []).map((st: any) => {
+            const rawText = st.navigationInstruction?.instructions || '';
+            const cleanText = cleanManeuverInstruction(rawText);
+            const maneuver = st.navigationInstruction?.maneuver;
+            const instruction = cleanText || humanizeManeuver(maneuver, 'Continue straight');
+
+            return {
+              instruction,
+              distanceMeters: Number(st.distanceMeters || 0),
+              durationSeconds: parseInt(st.staticDuration?.replace('s', '') || '0', 10),
+              startLocation: {
+                lat: st.startLocation?.latLng?.latitude ?? origin.lat,
+                lng: st.startLocation?.latLng?.longitude ?? origin.lng,
+              },
+              endLocation: {
+                lat: st.endLocation?.latLng?.latitude ?? destination.lat,
+                lng: st.endLocation?.latLng?.longitude ?? destination.lng,
+              },
+              maneuver,
+            };
+          });
+
+          if (steps.length === 0 || !steps[steps.length - 1].instruction.toLowerCase().includes('arrived')) {
+            steps.push({
+              instruction: 'You have arrived at your destination.',
+              distanceMeters: 0,
+              durationSeconds: 0,
+              startLocation: destination,
+              endLocation: destination,
+            });
+          }
 
           return {
-            instruction,
-            distanceMeters: Number(st.distanceMeters || 0),
-            durationSeconds: parseInt(st.staticDuration?.replace('s', '') || '0', 10),
-            startLocation: {
-              lat: st.startLocation?.latLng?.latitude ?? origin.lat,
-              lng: st.startLocation?.latLng?.longitude ?? origin.lng,
-            },
-            endLocation: {
-              lat: st.endLocation?.latLng?.latitude ?? destination.lat,
-              lng: st.endLocation?.latLng?.longitude ?? destination.lng,
-            },
-            maneuver,
+            summary: 'Google Routes (Pedestrian)',
+            totalDistanceMeters: Number(route.distanceMeters || 0),
+            totalDurationSeconds: parseInt(route.duration?.replace('s', '') || '0', 10),
+            overviewPolylineCoords: polyCoords,
+            steps,
           };
-        });
-
-        if (steps.length === 0 || !steps[steps.length - 1].instruction.toLowerCase().includes('arrived')) {
-          steps.push({
-            instruction: 'You have arrived at your destination.',
-            distanceMeters: 0,
-            durationSeconds: 0,
-            startLocation: destination,
-            endLocation: destination,
-          });
         }
-
-        return {
-          summary: 'Google Routes (Pedestrian)',
-          totalDistanceMeters: Number(route.distanceMeters || 0),
-          totalDurationSeconds: parseInt(route.duration?.replace('s', '') || '0', 10),
-          overviewPolylineCoords: polyCoords,
-          steps,
-        };
       }
+    } catch (routesApiErr) {
+      console.warn('Google Routes API fetch attempt failed:', routesApiErr);
     }
-  } catch (routesApiErr) {
-    console.warn('Google Routes API fetch attempt failed:', routesApiErr);
   }
 
   // 2. OpenStreetMap OSRM Foot Routing fallback

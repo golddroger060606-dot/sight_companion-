@@ -9,20 +9,28 @@ import {
   Camera,
   StopCircle,
   ShieldAlert,
-  Search,
   Volume2,
   VolumeX,
   Sparkles,
   HelpCircle,
   MapPin,
-  RefreshCw,
   Route,
   MessageSquare,
   Mic,
+  Ruler,
+  Wifi,
+  WifiOff,
+  CheckCircle2,
+  AlertTriangle,
+  Contrast,
+  Activity,
 } from 'lucide-react';
 
 import {
   HazardDetection,
+  TrackedObject,
+  DetectorMetrics,
+  UltrasonicReading,
   AgentTask,
   EmergencyState,
   UserPreferences,
@@ -35,13 +43,26 @@ import {
   BookingStage,
 } from './types/sightCompanion';
 
-import { speechArbiter, earcons } from './services/audioService';
-import { analyzeFrameWithGemini } from './services/visionService';
+import { speechArbiter, earcons, type SpeechPriority } from './services/audioService';
+import { describeSceneWithGemini, isOnlineSceneDescriptionAvailable } from './services/visionService';
 import { planAssistantAction } from './services/nluPlannerService';
 import { contextAwareSpeechManager } from './services/contextAwareSpeechManager';
 import { wakeWordManager } from './services/wakeWordService';
+import { localVisionEngine } from './services/localVisionEngine';
+import { ultrasonicSensorBridge } from './services/ultrasonicSensor';
+import { formatSpokenDistance } from './services/distanceEstimator';
+import { diagnosticsService } from './services/diagnosticsService';
+import type { CameraStatus } from './services/camera/types';
+import {
+  safetyWatchdog,
+  CAMERA_LOST_MESSAGE,
+  FIRST_RUN_DISCLAIMER_TEXT,
+  type SafetyWatchdogSnapshot,
+} from './services/safetyWatchdog';
 
 import { CameraFeed } from './components/CameraFeed';
+import { CalibrationScreen } from './components/CalibrationScreen';
+import { DiagnosticsScreen } from './components/DiagnosticsScreen';
 import { MetaGlassesHud } from './components/MetaGlassesHud';
 import { GiantSpeechControls } from './components/GiantSpeechControls';
 import { EmergencyModal } from './components/EmergencyModal';
@@ -51,14 +72,24 @@ import { OnboardingFlow } from './components/OnboardingFlow';
 import { RealtimeNavigation } from './components/RealtimeNavigation';
 import { GeminiChatPanel } from './components/GeminiChatPanel';
 
-type TabId = 'main' | 'chat' | 'navigation' | 'tasks' | 'caregiver' | 'guide';
+type TabId =
+  | 'main'
+  | 'calibration'
+  | 'chat'
+  | 'navigation'
+  | 'tasks'
+  | 'caregiver'
+  | 'diagnostics'
+  | 'guide';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: React.ElementType; shortLabel: string }[] = [
   { id: 'main', label: 'Vision & Assistant', shortLabel: 'Vision', icon: Eye },
+  { id: 'calibration', label: 'Calibration', shortLabel: 'Calibrate', icon: Ruler },
   { id: 'chat', label: 'Gemini Chat', shortLabel: 'Chat', icon: MessageSquare },
   { id: 'navigation', label: 'Navigation', shortLabel: 'Nav', icon: Route },
   { id: 'tasks', label: 'Tasks & Orders', shortLabel: 'Tasks', icon: Sparkles },
   { id: 'caregiver', label: 'Caregiver Portal', shortLabel: 'Care', icon: MapPin },
+  { id: 'diagnostics', label: 'Diagnostics', shortLabel: 'Diag', icon: Activity },
   { id: 'guide', label: 'Mobility Guide', shortLabel: 'Guide', icon: HelpCircle },
 ];
 
@@ -66,28 +97,74 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('main');
 
   const [isCameraActive, setIsCameraActive] = useState(false);
+  const [isPairingOpen, setIsPairingOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
-  const [isWakeWordActive, setIsWakeWordActive] = useState(true);
+  const [isWakeWordActive, setIsWakeWordActive] = useState(false);
   const [wakeWordTriggered, setWakeWordTriggered] = useState(false);
   const [voiceState, setVoiceState] = useState<AssistantVoiceState>('IDLE_LISTENING');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [lastSpokenText, setLastSpokenText] = useState('');
+  const [assertiveLiveText, setAssertiveLiveText] = useState('');
+  const [politeLiveText, setPoliteLiveText] = useState('');
   const [isMuted, setIsMuted] = useState(false);
-  const [currentVelocityKmh, setCurrentVelocityKmh] = useState<number>(0);
+  const [currentVelocityKmh, setCurrentVelocityKmh] = useState<number | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [hasAcknowledgedFirstRun, setHasAcknowledgedFirstRun] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('sight_companion_first_run_ack') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (hasAcknowledgedFirstRun && !localStorage.getItem('sight_camera_last_host')) {
+      setIsPairingOpen(true);
+    }
+  }, [hasAcknowledgedFirstRun]);
 
   const [activeHazards, setActiveHazards] = useState<HazardDetection[]>([]);
+  const [trackedObjects, setTrackedObjects] = useState<TrackedObject[]>([]);
+  const [detectorMetrics, setDetectorMetrics] = useState<DetectorMetrics>(() =>
+    localVisionEngine.getMetrics()
+  );
+  const [cameraStatus, setCameraStatus] = useState<CameraStatus>({
+    state: 'stopped',
+    fps: 0,
+    lastFrameAgeMs: 9999,
+    resolution: '0x0',
+  });
+  const [cameraSourceType, setCameraSourceType] = useState<'esp32' | 'dev_device'>('esp32');
+  const [cameraHost, setCameraHost] = useState<string>(() => {
+    try {
+      return localStorage.getItem('sight_camera_last_host') || '192.168.4.1';
+    } catch {
+      return '192.168.4.1';
+    }
+  });
+  const cameraStatusRef = useRef<CameraStatus>(cameraStatus);
+  const detectorMetricsRef = useRef<DetectorMetrics>(detectorMetrics);
+  const [safetySnapshot, setSafetySnapshot] = useState<SafetyWatchdogSnapshot>(() => ({
+    isVisionHealthy: false,
+    isLost: false,
+    selfTest: safetyWatchdog.getSelfTestState(),
+    lowBatteryWarning: false,
+    weakWifiWarning: false,
+  }));
+  const [ultrasonicReading, setUltrasonicReading] = useState<UltrasonicReading | null>(() =>
+    ultrasonicSensorBridge.getFreshReading()
+  );
   const [searchingObject, setSearchingObject] = useState<string | null>(null);
-  const [latestSnapshotBase64, setLatestSnapshotBase64] = useState<string | null>(null);
+  const [isDescribingScene, setIsDescribingScene] = useState(false);
+  const snapshotGetterRef = useRef<(() => string) | null>(null);
+  const lastCriticalLogTimeRef = useRef<number>(0);
+  const hasWelcomedRef = useRef<boolean>(false);
   const [targetedNavDestination, setTargetedNavDestination] = useState<string | null>(null);
 
   const [preferences, setPreferences] = useState<UserPreferences>(() => {
-    try {
-      const saved = localStorage.getItem('sight_companion_preferences');
-      if (saved) return JSON.parse(saved);
-    } catch (e) {
-      console.warn('Failed to load saved preferences:', e);
-    }
-    return {
+    const defaults: UserPreferences = {
       userName: 'Alex Morgan',
       visualCondition: 'total_blindness',
       emergencyContact: {
@@ -104,8 +181,17 @@ export default function App() {
       autoDescribeInterval: 0,
       spatialAudio: true,
       hapticFeedback: true,
+      keepVideoOnDevice: true,
+      keepAudioOnDevice: true,
       safetyAgreed: true,
     };
+    try {
+      const saved = localStorage.getItem('sight_companion_preferences');
+      if (saved) return { ...defaults, ...JSON.parse(saved) };
+    } catch (e) {
+      console.warn('Failed to load saved preferences:', e);
+    }
+    return defaults;
   });
 
   const [primaryUserSession, setPrimaryUserSession] = useState<PrimaryUserSession>({
@@ -188,7 +274,7 @@ export default function App() {
       title: 'Order Warm Chicken Harvest Bowl',
       description: '1x Warm Chicken Harvest Bowl from Daily Feast',
       status: 'awaiting_confirmation',
-      stage: 'USER_PAYMENT_PROMPT' as FoodOrderStage,
+      stage: 'USER_PAYMENT_PROMPT',
       requiresConfirmation: true,
       confirmationDetails: {
         summary: 'Warm chicken harvest bowl from Daily Feast, $14.50. Arrives in 25 mins.',
@@ -239,12 +325,76 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    const unsub = speechArbiter.subscribe((speaking, text) => {
+    document.documentElement.setAttribute('data-theme', preferences.theme || 'high-contrast-yellow');
+  }, [preferences.theme]);
+
+  useEffect(() => {
+    speechArbiter.setRate(preferences.speechRate);
+  }, [preferences.speechRate]);
+
+  useEffect(() => {
+    const unsub = speechArbiter.subscribe((speaking, text, priority?: SpeechPriority) => {
       setIsSpeaking(speaking);
-      if (text) setLastSpokenText(text);
+      if (text) {
+        setLastSpokenText(text);
+        if (priority === 'critical') {
+          setAssertiveLiveText(text);
+        } else {
+          setPoliteLiveText(text);
+        }
+      }
     });
-    return () => unsub();
+    return () => { unsub(); };
   }, []);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubUs = ultrasonicSensorBridge.subscribe(setUltrasonicReading);
+    const unsubMetrics = localVisionEngine.subscribeMetrics((metrics) => {
+      detectorMetricsRef.current = metrics;
+      setDetectorMetrics(metrics);
+      setDeviceStatus((prev) => ({
+        ...prev,
+        fps: Math.round(metrics.fps),
+        streamResolution: `${metrics.inputSize}px`,
+      }));
+    });
+    return () => {
+      unsubUs();
+      unsubMetrics();
+    };
+  }, []);
+
+  // Periodic safety watchdog tick (enforces 10s repeat on camera/model loss & updates self-test)
+  useEffect(() => {
+    const evaluateNow = () => {
+      const snap = safetyWatchdog.evaluate({
+        isCameraActive,
+        cameraStatus: cameraStatusRef.current,
+        detectorMetrics: detectorMetricsRef.current,
+      });
+      setSafetySnapshot(snap);
+      if (snap.isLost) {
+        setActiveHazards([]);
+        setTrackedObjects([]);
+      }
+    };
+
+    evaluateNow();
+    if (!isCameraActive) return;
+    const timer = setInterval(evaluateNow, 1000);
+    return () => clearInterval(timer);
+  }, [isCameraActive, cameraStatus, detectorMetrics]);
 
   useEffect(() => {
     if (!navigator.geolocation) return;
@@ -253,7 +403,7 @@ export default function App() {
         if (pos.coords.speed !== null && !isNaN(pos.coords.speed)) {
           setCurrentVelocityKmh(Math.max(0, pos.coords.speed * 3.6));
         } else {
-          setCurrentVelocityKmh(0);
+          setCurrentVelocityKmh(null);
         }
       },
       () => {},
@@ -265,7 +415,7 @@ export default function App() {
   useEffect(() => {
     if (emergencyState.isActive && emergencyState.cancelCountdown > 0) {
       countdownTimerRef.current = setTimeout(() => {
-        setEmergencyState((prev) => ({ ...prev, cancelCountdown: prev.cancelCountdown - 1 }));
+        setEmergencyState((prev: EmergencyState) => ({ ...prev, cancelCountdown: prev.cancelCountdown - 1 }));
       }, 1000);
     } else if (emergencyState.isActive && emergencyState.cancelCountdown === 0) {
       if (countdownTimerRef.current) clearTimeout(countdownTimerRef.current);
@@ -330,40 +480,162 @@ export default function App() {
           break;
         case 'camera_stop':
           setIsCameraActive(false);
+          localVisionEngine.stop();
+          safetyWatchdog.resetSession();
+          speechArbiter.cancel();
           setActiveHazards([]);
+          setTrackedObjects([]);
           setSearchingObject(null);
           contextAwareSpeechManager.reset();
           primaryUserSessionRef.current = { ...primaryUserSessionRef.current, isRecognized: false, hasAnnouncedRecognition: false, slidingWindowExpiry: 0 };
           setPrimaryUserSession(primaryUserSessionRef.current);
-          speechArbiter.speak(plan.spokenResponse, { priority: 'info', bypassCooldown: true });
+          speechArbiter.speak(plan.spokenResponse, { priority: 'important', bypassCooldown: true });
           break;
         case 'repeat':
           speechArbiter.repeat();
           break;
+        case 'volume_louder':
+          speechArbiter.louder();
+          break;
+        case 'rate_slower': {
+          const nextRate = Math.max(0.7, Number((preferences.speechRate - 0.15).toFixed(2)));
+          updatePreferences({ speechRate: nextRate });
+          speechArbiter.setRate(nextRate);
+          speechArbiter.speak(`Speaking slower, ${Math.round(nextRate * 100)} percent speed.`, {
+            priority: 'important',
+            rate: nextRate,
+            bypassCooldown: true,
+          });
+          break;
+        }
+        case 'system_status': {
+          setActiveTab('diagnostics');
+          const snap = safetyWatchdog.evaluate({
+            isCameraActive,
+            cameraStatus: cameraStatusRef.current,
+            detectorMetrics: detectorMetricsRef.current,
+          });
+          setSafetySnapshot(snap);
+          const parts: string[] = [];
+          if (!isCameraActive) {
+            parts.push('Camera stopped.');
+          } else if (!snap.isVisionHealthy) {
+            parts.push(CAMERA_LOST_MESSAGE);
+          } else {
+            parts.push(
+              `Camera connected, detector at ${detectorMetricsRef.current.fps.toFixed(1)} frames per second on ${detectorMetricsRef.current.backend}.`
+            );
+          }
+          if (typeof cameraStatusRef.current.battery === 'number') {
+            parts.push(`Camera battery ${cameraStatusRef.current.battery} percent.`);
+          }
+          if (typeof cameraStatusRef.current.rssi === 'number') {
+            parts.push(`Wi-Fi signal ${cameraStatusRef.current.rssi} dBm.`);
+          }
+          const st = snap.selfTest;
+          parts.push(
+            st.completed
+              ? 'Startup self-test passed.'
+              : `Self-test: speech ${st.speechWorking ? 'ready' : 'pending'}, camera ${st.cameraFound ? 'found' : 'waiting'}, frame ${st.frameReceived ? 'received' : 'waiting'}, model ${st.modelLoaded ? 'loaded' : 'loading'}.`
+          );
+          speechArbiter.speak(parts.join(' '), { priority: 'important', bypassCooldown: true });
+          break;
+        }
         case 'describe_scene': {
-          setIsCameraActive(true);
-          const snapshot = latestSnapshotBase64 || '';
-          const result = await analyzeFrameWithGemini(snapshot, 'describe_scene', undefined, preferences.userName);
-          speechArbiter.speak(result.spokenSummary, { priority: 'important', bypassCooldown: true });
-          if (result.hazards.length > 0) setActiveHazards(result.hazards);
+          const onlineCheck = isOnlineSceneDescriptionAvailable();
+          if (!onlineCheck.available) {
+            speechArbiter.speak(
+              onlineCheck.reason || 'Scene description requires internet access. Local obstacle detection remains active.',
+              { priority: 'important', bypassCooldown: true }
+            );
+            break;
+          }
+          if (!isCameraActive) {
+            setIsCameraActive(true);
+            speechArbiter.speak('Camera started. Tap Describe Scene again once live to describe surroundings.', {
+              priority: 'important',
+              bypassCooldown: true,
+            });
+            break;
+          }
+          const snapshot = snapshotGetterRef.current ? snapshotGetterRef.current() : '';
+          setIsDescribingScene(true);
+          try {
+            const result = await describeSceneWithGemini(snapshot);
+            speechArbiter.speak(result.spokenSummary, { priority: 'important', bypassCooldown: true });
+          } finally {
+            setIsDescribingScene(false);
+          }
+          break;
+        }
+        case 'local_obstacles_summary': {
+          if (!isCameraActive) {
+            speechArbiter.speak('Camera is stopped. Tap Start or say start to begin.', {
+              priority: 'important',
+              bypassCooldown: true,
+            });
+            break;
+          }
+          const snap = safetyWatchdog.evaluate({
+            isCameraActive,
+            cameraStatus: cameraStatusRef.current,
+            detectorMetrics: detectorMetricsRef.current,
+          });
+          if (!snap.isVisionHealthy) {
+            speechArbiter.speak(CAMERA_LOST_MESSAGE, {
+              priority: 'critical',
+              bypassCooldown: true,
+            });
+            break;
+          }
+          const currentTracks = localVisionEngine.getLatestTracks();
+          if (currentTracks.length === 0) {
+            speechArbiter.speak('No obstacles detected', {
+              priority: 'important',
+              bypassCooldown: true,
+            });
+          } else {
+            const top = currentTracks
+              .slice(0, 3)
+              .map(
+                (t) =>
+                  `${t.label} ${t.direction} at ${t.clockPosition} o'clock, ${formatSpokenDistance(t.distanceMeters)}${
+                    t.isApproaching ? ', approaching' : ''
+                  }`
+              )
+              .join('. ');
+            speechArbiter.speak(top, { priority: 'important', bypassCooldown: true });
+          }
           break;
         }
         case 'find_object': {
-          const item = plan.targetItem || 'keys';
+          const item = plan.targetItem || 'chair';
           setSearchingObject(item);
           setIsCameraActive(true);
-          const snapshot = latestSnapshotBase64 || '';
-          const result = await analyzeFrameWithGemini(snapshot, 'find_object', item, preferences.userName);
-          setActiveHazards(result.hazards);
-          speechArbiter.speak(result.spokenSummary, { priority: 'confirm', bypassCooldown: true });
+          contextAwareSpeechManager.setActiveGoal(item);
+          const snap = safetyWatchdog.evaluate({
+            isCameraActive: true,
+            cameraStatus: cameraStatusRef.current,
+            detectorMetrics: detectorMetricsRef.current,
+          });
+          const matches = snap.isVisionHealthy
+            ? localVisionEngine
+                .getLatestTracks()
+                .filter((t) => t.label.toLowerCase().includes(item.toLowerCase()))
+            : [];
+          const summary =
+            matches.length > 0
+              ? `${matches[0].label} ${matches[0].direction} at ${matches[0].clockPosition} o'clock, ${formatSpokenDistance(matches[0].distanceMeters)}.`
+              : `Scanning locally for ${item}.`;
+          speechArbiter.speak(summary, { priority: 'confirm', bypassCooldown: true });
           setTasks((prev) => [{
             id: `task-${Date.now()}`,
             intent: 'vision.find_object',
             title: `Locate ${item}`,
-            description: result.spokenSummary,
+            description: summary,
             status: 'done',
             requiresConfirmation: false,
-            steps: [{ seq: 1, tool: 'vision.find_object', status: 'done', detail: result.spokenSummary }],
+            steps: [{ seq: 1, tool: 'vision.local_yolo', status: 'done', detail: summary }],
             createdAt: Date.now(),
             completedAt: Date.now(),
           }, ...prev]);
@@ -430,7 +702,7 @@ export default function App() {
       }
       setVoiceState('IDLE_LISTENING');
     },
-    [isCameraActive, latestSnapshotBase64, tasks, preferences.userName, preferences.visualCondition, chatMessages]
+    [isCameraActive, tasks, preferences.userName, preferences.visualCondition, chatMessages]
   );
 
   const activeUserRecognitionRef = useRef<any>(null);
@@ -539,70 +811,71 @@ export default function App() {
       activeUserRecognitionRef.current = recognition;
       recognition.start();
     } catch (err) {
-      console.warn('Manual speech recognition start exception:', err);
-      isManualListeningRef.current = false;
-      setIsListening(false);
-      setVoiceState('IDLE_LISTENING');
-      wakeWordManager.setManualListening(false);
+        console.warn('Manual speech recognition start exception:', err);
+        isManualListeningRef.current = false;
+        setIsListening(false);
+        setVoiceState('IDLE_LISTENING');
+        wakeWordManager.setManualListening(false);
     }
   };
 
-  const handleSnapshotReady = async (base64: string) => {
-    setLatestSnapshotBase64(base64);
-    if (!isCameraActive) return;
+  const speechEvalStateRef = useRef({
+    speechRate: preferences.speechRate,
+    isUserInteracting: false,
+    userVelocityKmh: currentVelocityKmh,
+  });
 
-    const mode = searchingObject ? 'find_object' : 'awareness';
-    const result = await analyzeFrameWithGemini(base64, mode, searchingObject || undefined, preferences.userName);
-    const now = Date.now();
+  useEffect(() => {
+    speechEvalStateRef.current = {
+      speechRate: preferences.speechRate,
+      isUserInteracting: isListening || isSpeaking || voiceState === 'EXECUTING',
+      userVelocityKmh: currentVelocityKmh,
+    };
+  }, [preferences.speechRate, isListening, isSpeaking, voiceState, currentVelocityKmh]);
 
-    if (result.faceRecognition && result.faceRecognition.confidence >= 0.85) {
-      const cur = primaryUserSessionRef.current;
-      const shouldAnnounce = !cur.hasAnnouncedRecognition || (cur.slidingWindowExpiry > 0 && now > cur.slidingWindowExpiry);
-      const updatedSession: PrimaryUserSession = {
-        isRecognized: true,
-        confidence: result.faceRecognition.confidence,
-        recognizedAt: now,
-        hasAnnouncedRecognition: true,
-        lastAnnouncementTimestamp: shouldAnnounce ? now : cur.lastAnnouncementTimestamp,
-        slidingWindowExpiry: now + 60000,
-        userId: 'user-001',
-        userName: preferences.userName,
-      };
-      primaryUserSessionRef.current = updatedSession;
-      setPrimaryUserSession(updatedSession);
-      if (shouldAnnounce) {
-        speechArbiter.speak(`${preferences.userName} recognized. Ready.`, { priority: 'confirm', bypassCooldown: false });
-      }
-    }
-
-    if (result.hazards.length > 0) {
-      setActiveHazards(result.hazards);
-      contextAwareSpeechManager.evaluateAndSpeak(result.hazards, {
-        speechRate: preferences.speechRate,
-        isUserInteracting: isListening || isSpeaking || voiceState === 'EXECUTING',
-        userVelocityKmh: currentVelocityKmh,
-      });
-      const criticalHazard = result.hazards.find((h) => h.severity === 'critical');
-      if (criticalHazard) {
-        setCaregiverLogs((prev) => [{
-          id: `hz-${Date.now()}`,
-          timestamp: Date.now(),
-          eventType: 'hazard',
-          title: `Critical Alert: ${criticalHazard.label}`,
-          severity: 'critical',
-          locationName: 'Active Route - Camera Perception',
-          lat: 37.7749,
-          lng: -122.4194,
-          details: criticalHazard.message,
-        }, ...prev.slice(0, 19)]);
-      }
-    } else {
+  useEffect(() => {
+    if (!isCameraActive) {
+      localVisionEngine.stop();
       setActiveHazards([]);
-      if (searchingObject && result.spokenSummary) {
-        speechArbiter.speak(result.spokenSummary, { priority: 'info', rate: preferences.speechRate });
-      }
+      setTrackedObjects([]);
+      return;
     }
-  };
+
+    const unsubDetections = localVisionEngine.subscribeDetections(({ tracks, hazards }) => {
+      setTrackedObjects(tracks);
+      setActiveHazards(hazards);
+
+      if (hazards.length > 0) {
+        const evalState = speechEvalStateRef.current;
+        contextAwareSpeechManager.evaluateAndSpeak(hazards, {
+          speechRate: evalState.speechRate,
+          isUserInteracting: evalState.isUserInteracting,
+          userVelocityKmh: evalState.userVelocityKmh,
+        });
+
+        const criticalHazard = hazards.find((h) => h.severity === 'critical');
+        const now = Date.now();
+        if (criticalHazard && now - lastCriticalLogTimeRef.current >= 15000) {
+          lastCriticalLogTimeRef.current = now;
+          setCaregiverLogs((prev) => [{
+            id: `hz-${now}`,
+            timestamp: now,
+            eventType: 'hazard',
+            title: `Critical Alert: ${criticalHazard.label}`,
+            severity: 'critical',
+            locationName: 'Active Route - Local YOLOv8n',
+            lat: 37.7749,
+            lng: -122.4194,
+            details: criticalHazard.message,
+          }, ...prev.slice(0, 19)]);
+        }
+      }
+    });
+
+    return () => {
+      unsubDetections();
+    };
+  }, [isCameraActive]);
 
   const triggerEmergency = (reason: string) => {
     setEmergencyState({
@@ -629,12 +902,12 @@ export default function App() {
 
   const cancelEmergency = () => {
     if (countdownTimerRef.current) clearTimeout(countdownTimerRef.current);
-    setEmergencyState((prev) => ({ ...prev, isActive: false, cancelCountdown: 5 }));
+    setEmergencyState((prev: EmergencyState) => ({ ...prev, isActive: false, cancelCountdown: 5 }));
     speechArbiter.speak('Emergency call cancelled.', { priority: 'confirm', bypassCooldown: true });
   };
 
   const dispatchEmergencyNow = () => {
-    setEmergencyState((prev) => ({ ...prev, cancelCountdown: 0 }));
+    setEmergencyState((prev: EmergencyState) => ({ ...prev, cancelCountdown: 0 }));
   };
 
   const handleMetaGesture = (type: 'single' | 'double' | 'long') => {
@@ -854,25 +1127,27 @@ export default function App() {
 
                 {/* Camera Section */}
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Camera className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                       <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        Environmental Camera
+                        Local AI Vision (YOLOv8n On-Device)
                       </h2>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           const next = !isCameraActive;
                           setIsCameraActive(next);
                           if (!next) {
+                            localVisionEngine.stop();
                             contextAwareSpeechManager.reset();
                             primaryUserSessionRef.current = { ...primaryUserSessionRef.current, isRecognized: false, hasAnnouncedRecognition: false, slidingWindowExpiry: 0 };
                             setPrimaryUserSession(primaryUserSessionRef.current);
                             setActiveHazards([]);
+                            setTrackedObjects([]);
                             setSearchingObject(null);
                           }
                         }}
@@ -888,24 +1163,86 @@ export default function App() {
 
                       <button
                         type="button"
-                        onClick={() => processVoiceCommand('What is ahead?')}
+                        onClick={() => setActiveTab('calibration')}
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all btn-ghost"
                       >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        Describe
+                        <Ruler className="w-3.5 h-3.5" />
+                        Calibrate
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!isOnline || isDescribingScene}
+                        onClick={() => processVoiceCommand('Describe the scene')}
+                        title={
+                          isOnline
+                            ? 'Optional Gemini scene description (never used for obstacle warnings)'
+                            : 'Offline — online Gemini scene description unavailable'
+                        }
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all btn-ghost disabled:opacity-40"
+                      >
+                        {isOnline ? <Wifi className="w-3.5 h-3.5 text-green-400" /> : <WifiOff className="w-3.5 h-3.5 text-zinc-500" />}
+                        {isDescribingScene ? 'Describing…' : 'Describe Scene (Online AI)'}
                       </button>
                     </div>
                   </div>
 
                   <CameraFeed
                     isActive={isCameraActive}
-                    onSnapshotReady={handleSnapshotReady}
                     activeHazards={activeHazards}
-                    theme={preferences.theme}
+                    trackedObjects={trackedObjects}
+                    detectorMetrics={detectorMetrics}
+                    ultrasonicReading={ultrasonicReading}
+                    onRegisterSnapshotGetter={(getter) => {
+                      snapshotGetterRef.current = getter;
+                    }}
+                    onCameraStatusChange={(status, sourceType, host) => {
+                      const prevState = cameraStatusRef.current.state;
+                      cameraStatusRef.current = status;
+                      setCameraStatus(status);
+                      setCameraSourceType(sourceType);
+                      if (host) setCameraHost(host);
+
+                      if (status.state !== prevState) {
+                        if (status.state === 'error') {
+                          diagnosticsService.recordError(
+                            'camera',
+                            `Camera source error${host ? ` at ${host}` : ''}.`
+                          );
+                        } else if (status.state === 'lost') {
+                          diagnosticsService.recordError(
+                            'camera',
+                            `Camera connection lost${host ? ` (${host})` : ''} — frame age ${status.lastFrameAgeMs}ms.`
+                          );
+                        } else if (status.state === 'stale') {
+                          diagnosticsService.recordWarning(
+                            'camera',
+                            `Camera frames stale${host ? ` (${host})` : ''} — frame age ${status.lastFrameAgeMs}ms.`
+                          );
+                        } else if (status.state === 'connected') {
+                          diagnosticsService.recordSuccess(
+                            'camera',
+                            `Camera connected${host ? ` at ${host}` : ''} (${status.resolution}, ${status.fps} fps).`
+                          );
+                        }
+                      }
+                    }}
                     isSearchingObject={searchingObject}
-                    userName={preferences.userName}
+                    isPairingOpen={isPairingOpen}
+                    onTogglePairing={(open) => setIsPairingOpen(open)}
                   />
                 </div>
+              </div>
+            )}
+
+            {/* Tab: Distance Calibration */}
+            {activeTab === 'calibration' && (
+              <div className="slide-up">
+                <CalibrationScreen
+                  trackedObjects={trackedObjects}
+                  isCameraActive={isCameraActive}
+                  onStartCamera={() => setIsCameraActive(true)}
+                />
               </div>
             )}
 
@@ -957,11 +1294,29 @@ export default function App() {
                   preferences={preferences}
                   onUpdatePreferences={updatePreferences}
                   onSendCheckInPing={() => speechArbiter.speak('Caregiver check-in ping received. Location verified.', { priority: 'info', bypassCooldown: true })}
+                  onOpenDiagnostics={() => setActiveTab('diagnostics')}
                 />
               </div>
             )}
 
-            {/* Tab 6: Guide */}
+            {/* Tab 6: Diagnostics */}
+            {activeTab === 'diagnostics' && (
+              <div className="slide-up">
+                <DiagnosticsScreen
+                  isCameraActive={isCameraActive}
+                  cameraStatus={cameraStatus}
+                  cameraSourceType={cameraSourceType}
+                  cameraHost={cameraHost}
+                  detectorMetrics={detectorMetrics}
+                  safetySnapshot={safetySnapshot}
+                  isOnline={isOnline}
+                  keepVideoOnDevice={preferences.keepVideoOnDevice ?? true}
+                  keepAudioOnDevice={preferences.keepAudioOnDevice ?? true}
+                />
+              </div>
+            )}
+
+            {/* Tab 7: Guide */}
             {activeTab === 'guide' && (
               <div className="slide-up">
                 <OnboardingFlow onComplete={() => setActiveTab('main')} />

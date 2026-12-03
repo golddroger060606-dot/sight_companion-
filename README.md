@@ -1,20 +1,17 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Sight Companion
 
-# Run and deploy your AI Studio app
+Sight Companion is an advanced AI-powered assistive vision and real-time navigation application designed to support visually impaired individuals with spatial awareness, object recognition, hazard detection, and emergency support.
 
-This contains everything you need to run your app locally.
+## Features
 
-View your app in AI Studio: https://ai.studio/apps/98224d61-6285-444d-88e4-9b4fe34ff0b3
+- **Real-Time Hazard Detection & Spatial Audio**: Identifies curbs, stairs, obstacles, and moving vehicles, delivering spatial directional alerts.
+- **Gemini Vision Assistant**: Interactive live camera description, scene analysis, and natural language object finder.
+- **Real-Time GPS Navigation**: Step-by-step turn guidance optimized for accessibility.
+- **Emergency SOS & Caregiver Alerts**: Quick-trigger emergency mode with countdown safety and location broadcasting.
 
-## Run Locally
+## Tech Stack
 
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+- **React 19 & Vite**
+- **Tailwind CSS & Motion**
+- **Google GenAI SDK**
+- **TypeScript**

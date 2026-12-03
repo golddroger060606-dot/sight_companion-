@@ -5,7 +5,7 @@ const getApiKey = () => {
     return process.env.GEMINI_API_KEY;
   }
   if (typeof import.meta !== 'undefined' && import.meta.env) {
-    return import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.GEMINI_API_KEY || '';
+    return import.meta.env.VITE_GEMINI_API_KEY || '';
   }
   return '';
 };
