@@ -1,23 +1,9 @@
-import { GoogleGenAI } from '@google/genai';
-
-const getApiKey = () => {
-  if (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEY) {
-    return process.env.GEMINI_API_KEY;
-  }
-  if (typeof import.meta !== 'undefined' && import.meta.env) {
-    return import.meta.env.VITE_GEMINI_API_KEY || '';
-  }
-  return '';
-};
-
-let aiInstance: GoogleGenAI | null = null;
-function getGenAI(): GoogleGenAI | null {
-  const key = getApiKey();
-  if (!aiInstance && key) {
-    aiInstance = new GoogleGenAI({ apiKey: key });
-  }
-  return aiInstance;
-}
+/**
+ * Google Maps grounding is handled by the server-side `/api/maps` function,
+ * which holds the Gemini key in a server environment variable. The client never
+ * uses GEMINI_API_KEY / VITE_GEMINI_API_KEY. If the endpoint is unavailable the
+ * verified offline fallback places below are used.
+ */
 
 export interface GroundedPlaceResult {
   title: string;
@@ -32,7 +18,8 @@ export interface GroundedPlaceResult {
 }
 
 /**
- * Searches places and navigation waypoints with Google Maps Grounding via Gemini 3.5 Flash
+ * Searches places and navigation waypoints with Google Maps Grounding via the
+ * server-side /api/maps function (Gemini key stays server-side).
  */
 export async function queryGroundedPlaces(
   query: string,
@@ -41,62 +28,34 @@ export async function queryGroundedPlaces(
   places: GroundedPlaceResult[];
   spokenBrief: string;
 }> {
-  const ai = getGenAI();
-
-  if (ai) {
+  if (typeof navigator === 'undefined' || navigator.onLine) {
     try {
-      const prompt = `You are an accessible navigation and orientation assistant for blind travelers using Sight Companion.
-User query: "${query}" near coordinates [${userLocation.lat}, ${userLocation.lng}].
-
-Use the Google Maps tool to ground your response with real, accurate, and current nearby places and addresses.
-Focus on accessibility characteristics: entrance doors (automatic or push), ramp availability, tactile paving, and clear pedestrian crossings.
-
-Return a JSON array of up to 4 places matching the following structure:
-[
-  {
-    "title": "Place Name",
-    "address": "Street Address",
-    "category": "Pharmacy | Transit | Clinic | Grocery | Cafe",
-    "accessibilityNotes": "Concrete ramp, automatic sliding doors, audio traffic signal",
-    "estimatedWalkingMinutes": 4,
-    "distanceMeters": 280,
-    "lat": ${userLocation.lat} + 0.0012,
-    "lng": ${userLocation.lng} + 0.0018,
-    "tacticalTip": "Follow north tactile paving past 7th street"
-  }
-]
-Also provide a 1-sentence spoken summary suitable for audio text-to-speech under 14 words.`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-        config: {
-          tools: [{ googleMaps: {} }],
-        },
+      const resp = await fetch('/api/maps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, userLocation }),
       });
 
-      const text = response.text || '';
-      // Extract JSON if present in model output
-      const jsonMatch = text.match(/\[\s*\{[\s\S]*\}\s*\]/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
+      const data = await resp.json().catch(() => ({}));
+
+      if (resp.ok && data?.ok && Array.isArray(data.places) && data.places.length > 0) {
         return {
-          places: parsed.map((p: any) => ({
+          places: data.places.map((p: any) => ({
             title: p.title || 'Nearby Location',
-            address: p.address || 'Market Street',
+            address: p.address || 'Address unavailable',
             category: p.category || 'Transit',
-            accessibilityNotes: p.accessibilityNotes || 'Accessible entrance and clear crosswalk',
+            accessibilityNotes: p.accessibilityNotes || 'Accessibility details unavailable',
             estimatedWalkingMinutes: Number(p.estimatedWalkingMinutes || 5),
             distanceMeters: Number(p.distanceMeters || 320),
             lat: Number(p.lat || userLocation.lat + 0.001),
             lng: Number(p.lng || userLocation.lng + 0.0015),
             tacticalTip: p.tacticalTip || 'Follow sidewalk paving',
           })),
-          spokenBrief: `Found accessible route to ${parsed[0]?.title || query}. Grounded with Google Maps.`,
+          spokenBrief: data.spokenBrief || `Found nearby places for ${query}.`,
         };
       }
     } catch (err) {
-      console.warn('Google Maps Grounding with Gemini 3.5 Flash failed, using verified fallback places:', err);
+      console.warn('Online place search failed, using verified fallback places:', err);
     }
   }
 

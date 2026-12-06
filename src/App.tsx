@@ -11,19 +11,17 @@ import {
   ShieldAlert,
   Volume2,
   VolumeX,
-  Sparkles,
   HelpCircle,
-  MapPin,
   Route,
   MessageSquare,
   Mic,
   Ruler,
   Wifi,
   WifiOff,
-  CheckCircle2,
-  AlertTriangle,
   Contrast,
   Activity,
+  Battery,
+  Settings,
 } from 'lucide-react';
 
 import {
@@ -31,22 +29,18 @@ import {
   TrackedObject,
   DetectorMetrics,
   UltrasonicReading,
-  AgentTask,
   EmergencyState,
   UserPreferences,
-  DeviceStatus,
-  CaregiverLog,
   ChatMessage,
   PrimaryUserSession,
   AssistantVoiceState,
-  FoodOrderStage,
-  BookingStage,
 } from './types/sightCompanion';
 
 import { speechArbiter, earcons, type SpeechPriority } from './services/audioService';
 import { describeSceneWithGemini, isOnlineSceneDescriptionAvailable } from './services/visionService';
 import { planAssistantAction } from './services/nluPlannerService';
 import { contextAwareSpeechManager } from './services/contextAwareSpeechManager';
+import { resolveLocalObstaclesAnnouncement } from './services/localObstacleAnnouncement';
 import { wakeWordManager } from './services/wakeWordService';
 import { localVisionEngine } from './services/localVisionEngine';
 import { ultrasonicSensorBridge } from './services/ultrasonicSensor';
@@ -56,30 +50,27 @@ import type { CameraStatus } from './services/camera/types';
 import {
   safetyWatchdog,
   CAMERA_LOST_MESSAGE,
-  FIRST_RUN_DISCLAIMER_TEXT,
   type SafetyWatchdogSnapshot,
 } from './services/safetyWatchdog';
 
 import { CameraFeed } from './components/CameraFeed';
 import { CalibrationScreen } from './components/CalibrationScreen';
 import { DiagnosticsScreen } from './components/DiagnosticsScreen';
-import { MetaGlassesHud } from './components/MetaGlassesHud';
 import { GiantSpeechControls } from './components/GiantSpeechControls';
 import { EmergencyModal } from './components/EmergencyModal';
-import { AgentTaskPanel } from './components/AgentTaskPanel';
-import { CaregiverDashboard } from './components/CaregiverDashboard';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { RealtimeNavigation } from './components/RealtimeNavigation';
 import { GeminiChatPanel } from './components/GeminiChatPanel';
+import { FirstStartScreen } from './components/FirstStartScreen';
+import { SettingsScreen } from './components/SettingsScreen';
 
 type TabId =
   | 'main'
   | 'calibration'
   | 'chat'
   | 'navigation'
-  | 'tasks'
-  | 'caregiver'
   | 'diagnostics'
+  | 'settings'
   | 'guide';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: React.ElementType; shortLabel: string }[] = [
@@ -87,9 +78,8 @@ const NAV_ITEMS: { id: TabId; label: string; icon: React.ElementType; shortLabel
   { id: 'calibration', label: 'Calibration', shortLabel: 'Calibrate', icon: Ruler },
   { id: 'chat', label: 'Gemini Chat', shortLabel: 'Chat', icon: MessageSquare },
   { id: 'navigation', label: 'Navigation', shortLabel: 'Nav', icon: Route },
-  { id: 'tasks', label: 'Tasks & Orders', shortLabel: 'Tasks', icon: Sparkles },
-  { id: 'caregiver', label: 'Caregiver Portal', shortLabel: 'Care', icon: MapPin },
   { id: 'diagnostics', label: 'Diagnostics', shortLabel: 'Diag', icon: Activity },
+  { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
   { id: 'guide', label: 'Mobility Guide', shortLabel: 'Guide', icon: HelpCircle },
 ];
 
@@ -120,7 +110,8 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (hasAcknowledgedFirstRun && !localStorage.getItem('sight_camera_last_host')) {
+    if (!hasAcknowledgedFirstRun) return;
+    if (!localStorage.getItem('sight_camera_last_host')) {
       setIsPairingOpen(true);
     }
   }, [hasAcknowledgedFirstRun]);
@@ -159,7 +150,6 @@ export default function App() {
   const [searchingObject, setSearchingObject] = useState<string | null>(null);
   const [isDescribingScene, setIsDescribingScene] = useState(false);
   const snapshotGetterRef = useRef<(() => string) | null>(null);
-  const lastCriticalLogTimeRef = useRef<number>(0);
   const hasWelcomedRef = useRef<boolean>(false);
   const [targetedNavDestination, setTargetedNavDestination] = useState<string | null>(null);
 
@@ -213,17 +203,6 @@ export default function App() {
     };
   }, [preferences.userName]);
 
-  const [deviceStatus, setDeviceStatus] = useState<DeviceStatus>({
-    activeSource: 'camera',
-    isGlassesConnected: true,
-    glassesModel: 'Ray-Ban Meta Skyler Gen 2',
-    batteryLevel: 88,
-    temperatureState: 'normal',
-    fps: 12,
-    streamResolution: '1080p',
-    connectionQuality: 'excellent',
-  });
-
   const updatePreferences = useCallback((newPref: Partial<UserPreferences>) => {
     setPreferences((prev) => {
       const next = { ...prev, ...newPref };
@@ -267,63 +246,6 @@ export default function App() {
   ]);
   const [isChatProcessing, setIsChatProcessing] = useState(false);
 
-  const [tasks, setTasks] = useState<AgentTask[]>([
-    {
-      id: 'task-initial-1',
-      intent: 'food.order',
-      title: 'Order Warm Chicken Harvest Bowl',
-      description: '1x Warm Chicken Harvest Bowl from Daily Feast',
-      status: 'awaiting_confirmation',
-      stage: 'USER_PAYMENT_PROMPT',
-      requiresConfirmation: true,
-      confirmationDetails: {
-        summary: 'Warm chicken harvest bowl from Daily Feast, $14.50. Arrives in 25 mins.',
-        itemDetails: '1x Warm Chicken Harvest Bowl',
-        subtotal: 12.5,
-        tax: 1.0,
-        deliveryOrBookingFee: 1.0,
-        amount: 14.5,
-        currency: '$',
-        recipientOrVendor: 'Daily Feast Express',
-        timeEstimate: '25 mins',
-        actionRequired: 'Spoken confirmation or Voice PIN',
-        promptSpokenText: 'Should I place this order for $14.50?',
-      },
-      steps: [
-        { seq: 1, tool: 'food.search', status: 'done', detail: 'Stage 1 [SEARCH]: Located Warm Chicken Bowl at Daily Feast' },
-        { seq: 2, tool: 'food.select', status: 'done', detail: 'Stage 2 [SELECT]: Selected 1x Warm Chicken Bowl' },
-        { seq: 3, tool: 'food.checkout', status: 'done', detail: 'Stage 3 [CHECKOUT]: Subtotal $12.50, Tax $1.00, Delivery $1.00. Total $14.50' },
-        { seq: 4, tool: 'payment.prompt', status: 'running', detail: 'Stage 4 [USER_PAYMENT_PROMPT]: "Should I place this order for $14.50?"' },
-        { seq: 5, tool: 'payment.execute', status: 'pending', detail: 'Stage 5 [CONFIRMATION]: Awaiting user authorization' },
-      ],
-      createdAt: Date.now() - 120000,
-    },
-  ]);
-
-  const [caregiverLogs, setCaregiverLogs] = useState<CaregiverLog[]>([
-    {
-      id: 'cl-1',
-      timestamp: Date.now() - 400000,
-      eventType: 'hazard',
-      title: 'Downward Staircase Detected',
-      severity: 'critical',
-      locationName: 'Civic Plaza Walkway',
-      lat: 37.7749,
-      lng: -122.4194,
-      details: 'Spoken warning delivered: "Stop. Stairs down, 1 meter". User halted safely.',
-    },
-    {
-      id: 'cl-2',
-      timestamp: Date.now() - 1800000,
-      eventType: 'check_in',
-      title: 'Session Started',
-      locationName: 'Home - Front Entrance',
-      lat: 37.7752,
-      lng: -122.4188,
-      details: 'Meta Glasses connected, battery 94%, perception loop active.',
-    },
-  ]);
-
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', preferences.theme || 'high-contrast-yellow');
   }, [preferences.theme]);
@@ -363,11 +285,6 @@ export default function App() {
     const unsubMetrics = localVisionEngine.subscribeMetrics((metrics) => {
       detectorMetricsRef.current = metrics;
       setDetectorMetrics(metrics);
-      setDeviceStatus((prev) => ({
-        ...prev,
-        fps: Math.round(metrics.fps),
-        streamResolution: `${metrics.inputSize}px`,
-      }));
     });
     return () => {
       unsubUs();
@@ -423,41 +340,6 @@ export default function App() {
     return () => { if (countdownTimerRef.current) clearTimeout(countdownTimerRef.current); };
   }, [emergencyState.isActive, emergencyState.cancelCountdown]);
 
-  const handleConfirmTask = (taskId: string, voicePin?: string) => {
-    const transactionId = `TXN-${Math.floor(100000 + Math.random() * 900000)}`;
-    const backendVerification = {
-      statusCode: 200,
-      status: 'SUCCESS' as const,
-      transactionId,
-      verifiedAt: Date.now(),
-    };
-    setTasks((prev) =>
-      prev.map((t) => {
-        if (t.id === taskId) {
-          return {
-            ...t,
-            status: 'done',
-            stage: 'CONFIRMATION',
-            completedAt: Date.now(),
-            backendVerificationPayload: backendVerification,
-            steps: t.steps.map((s, idx) => ({
-              ...s,
-              status: 'done',
-              detail: idx === t.steps.length - 1
-                ? `Stage 5 [CONFIRMATION]: Verified HTTP 200 (Transaction #${transactionId})`
-                : s.detail,
-            })),
-          };
-        }
-        return t;
-      })
-    );
-  };
-
-  const handleCancelTask = (taskId: string) => {
-    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: 'cancelled' } : t)));
-  };
-
   const processVoiceCommand = useCallback(
     async (commandText: string) => {
       if (!commandText || !commandText.trim()) return;
@@ -465,7 +347,7 @@ export default function App() {
 
       const plan = await planAssistantAction(commandText, {
         isCameraActive,
-        pendingTasks: tasks,
+        pendingTasks: [],
         conversationHistory: chatMessages,
         userProfile: { userName: preferences.userName, visualCondition: preferences.visualCondition },
       });
@@ -517,6 +399,30 @@ export default function App() {
           });
           setSafetySnapshot(snap);
           const parts: string[] = [];
+          if (!isCameraActive || !snap.isVisionHealthy) {
+            parts.push('Camera not connected.');
+          } else {
+            parts.push('Camera connected.');
+          }
+          if (snap.lowBatteryWarning) {
+            parts.push('Battery low.');
+          }
+          if (snap.weakWifiWarning) {
+            parts.push('Weak signal.');
+          }
+          speechArbiter.speak(parts.join(' '), { priority: 'important', bypassCooldown: true });
+          break;
+        }
+        case 'system_status_detail': {
+          setActiveTab('diagnostics');
+          const snap = safetyWatchdog.evaluate({
+            isCameraActive,
+            cameraStatus: cameraStatusRef.current,
+            detectorMetrics: detectorMetricsRef.current,
+          });
+          setSafetySnapshot(snap);
+          const st = snap.selfTest;
+          const parts: string[] = [];
           if (!isCameraActive) {
             parts.push('Camera stopped.');
           } else if (!snap.isVisionHealthy) {
@@ -532,13 +438,14 @@ export default function App() {
           if (typeof cameraStatusRef.current.rssi === 'number') {
             parts.push(`Wi-Fi signal ${cameraStatusRef.current.rssi} dBm.`);
           }
-          const st = snap.selfTest;
           parts.push(
             st.completed
-              ? 'Startup self-test passed.'
+              ? 'Startup self-test complete.'
               : `Self-test: speech ${st.speechWorking ? 'ready' : 'pending'}, camera ${st.cameraFound ? 'found' : 'waiting'}, frame ${st.frameReceived ? 'received' : 'waiting'}, model ${st.modelLoaded ? 'loaded' : 'loading'}.`
           );
-          speechArbiter.speak(parts.join(' '), { priority: 'important', bypassCooldown: true });
+          const full = parts.join(' ');
+          speechArbiter.speak(full, { priority: 'important', bypassCooldown: true });
+          diagnosticsService.recordInfo('system', `Detailed status: ${full}`);
           break;
         }
         case 'describe_scene': {
@@ -581,31 +488,15 @@ export default function App() {
             cameraStatus: cameraStatusRef.current,
             detectorMetrics: detectorMetricsRef.current,
           });
-          if (!snap.isVisionHealthy) {
-            speechArbiter.speak(CAMERA_LOST_MESSAGE, {
-              priority: 'critical',
-              bypassCooldown: true,
-            });
-            break;
-          }
           const currentTracks = localVisionEngine.getLatestTracks();
-          if (currentTracks.length === 0) {
-            speechArbiter.speak('No obstacles detected', {
-              priority: 'important',
-              bypassCooldown: true,
-            });
-          } else {
-            const top = currentTracks
-              .slice(0, 3)
-              .map(
-                (t) =>
-                  `${t.label} ${t.direction} at ${t.clockPosition} o'clock, ${formatSpokenDistance(t.distanceMeters)}${
-                    t.isApproaching ? ', approaching' : ''
-                  }`
-              )
-              .join('. ');
-            speechArbiter.speak(top, { priority: 'important', bypassCooldown: true });
-          }
+          const announcement = resolveLocalObstaclesAnnouncement({
+            isVisionHealthy: snap.isVisionHealthy,
+            tracks: currentTracks,
+          });
+          speechArbiter.speak(announcement.text, {
+            priority: announcement.priority,
+            bypassCooldown: true,
+          });
           break;
         }
         case 'find_object': {
@@ -628,50 +519,6 @@ export default function App() {
               ? `${matches[0].label} ${matches[0].direction} at ${matches[0].clockPosition} o'clock, ${formatSpokenDistance(matches[0].distanceMeters)}.`
               : `Scanning locally for ${item}.`;
           speechArbiter.speak(summary, { priority: 'confirm', bypassCooldown: true });
-          setTasks((prev) => [{
-            id: `task-${Date.now()}`,
-            intent: 'vision.find_object',
-            title: `Locate ${item}`,
-            description: summary,
-            status: 'done',
-            requiresConfirmation: false,
-            steps: [{ seq: 1, tool: 'vision.local_yolo', status: 'done', detail: summary }],
-            createdAt: Date.now(),
-            completedAt: Date.now(),
-          }, ...prev]);
-          break;
-        }
-        case 'order_food':
-        case 'book_ride':
-        case 'create_task': {
-          if (plan.createdTask) {
-            setTasks((prev) => [plan.createdTask!, ...prev]);
-            speechArbiter.speak(plan.spokenResponse, { priority: 'important', bypassCooldown: true });
-            setActiveTab('tasks');
-          }
-          break;
-        }
-        case 'confirm_action': {
-          const pending = tasks.find((t) => t.status === 'awaiting_confirmation');
-          if (pending) {
-            handleConfirmTask(pending.id);
-            const isFood = pending.intent.includes('food');
-            const isRide = pending.intent.includes('ride') || pending.intent.includes('book');
-            const msg = isFood ? 'Order placed.' : isRide ? 'Booking confirmed.' : `${pending.title} confirmed.`;
-            speechArbiter.speak(msg, { priority: 'confirm', bypassCooldown: true });
-          } else {
-            speechArbiter.speak('No pending task requires confirmation.', { priority: 'info', bypassCooldown: true });
-          }
-          break;
-        }
-        case 'cancel_action': {
-          const pending = tasks.find((t) => t.status === 'awaiting_confirmation');
-          if (pending) {
-            handleCancelTask(pending.id);
-            speechArbiter.speak(`Cancelled ${pending.title}.`, { priority: 'info', bypassCooldown: true });
-          } else {
-            speechArbiter.speak('No pending task to cancel.', { priority: 'info', bypassCooldown: true });
-          }
           break;
         }
         case 'navigate': {
@@ -702,7 +549,7 @@ export default function App() {
       }
       setVoiceState('IDLE_LISTENING');
     },
-    [isCameraActive, tasks, preferences.userName, preferences.visualCondition, chatMessages]
+    [isCameraActive, preferences.userName, preferences.visualCondition, chatMessages]
   );
 
   const activeUserRecognitionRef = useRef<any>(null);
@@ -852,23 +699,6 @@ export default function App() {
           isUserInteracting: evalState.isUserInteracting,
           userVelocityKmh: evalState.userVelocityKmh,
         });
-
-        const criticalHazard = hazards.find((h) => h.severity === 'critical');
-        const now = Date.now();
-        if (criticalHazard && now - lastCriticalLogTimeRef.current >= 15000) {
-          lastCriticalLogTimeRef.current = now;
-          setCaregiverLogs((prev) => [{
-            id: `hz-${now}`,
-            timestamp: now,
-            eventType: 'hazard',
-            title: `Critical Alert: ${criticalHazard.label}`,
-            severity: 'critical',
-            locationName: 'Active Route - Local YOLOv8n',
-            lat: 37.7749,
-            lng: -122.4194,
-            details: criticalHazard.message,
-          }, ...prev.slice(0, 19)]);
-        }
       }
     });
 
@@ -887,17 +717,6 @@ export default function App() {
       contactsNotified: ['Caregiver Sarah (+1-555-0192)', 'Emergency 911 Dispatch'],
       caregiverStreamActive: true,
     });
-    setCaregiverLogs((prev) => [{
-      id: `sos-${Date.now()}`,
-      timestamp: Date.now(),
-      eventType: 'emergency',
-      title: 'Emergency SOS Triggered',
-      severity: 'critical',
-      locationName: 'Civic Center - Market St',
-      lat: 37.7749,
-      lng: -122.4194,
-      details: reason,
-    }, ...prev]);
   };
 
   const cancelEmergency = () => {
@@ -910,27 +729,21 @@ export default function App() {
     setEmergencyState((prev: EmergencyState) => ({ ...prev, cancelCountdown: 0 }));
   };
 
-  const handleMetaGesture = (type: 'single' | 'double' | 'long') => {
-    if (type === 'single') toggleListening();
-    else if (type === 'double') speechArbiter.repeat();
-    else if (type === 'long') triggerEmergency('Glasses long-press gesture emergency');
-  };
-
-  const handleCreateSampleTask = (sampleType: 'lunch' | 'ride' | 'find_keys' | 'reminder') => {
-    if (sampleType === 'lunch') processVoiceCommand(`${preferences.preferredWakeWord || 'Bro'}, order lunch`);
-    else if (sampleType === 'ride') processVoiceCommand(`${preferences.preferredWakeWord || 'Bro'}, book a ride`);
-  };
-
   const toggleMute = () => {
     const nextMute = !isMuted;
     setIsMuted(nextMute);
     speechArbiter.setMute(nextMute);
   };
 
-  const pendingTaskCount = tasks.filter((t) => t.status === 'awaiting_confirmation').length;
-
   return (
     <div className="min-h-screen flex flex-col" style={{ background: 'var(--bg-base)', color: 'var(--text-primary)' }}>
+      {hasAcknowledgedFirstRun ? null : (
+        <FirstStartScreen
+          onComplete={() => setHasAcknowledgedFirstRun(true)}
+          hasAcknowledgedFirstRun={hasAcknowledgedFirstRun}
+          setHasAcknowledgedFirstRun={setHasAcknowledgedFirstRun}
+        />
+      )}
       {/* Top Header Bar */}
       <header
         className="sticky top-0 z-30 flex items-center justify-between px-5 py-3 border-b"
@@ -951,6 +764,34 @@ export default function App() {
               AI Assistive Vision
             </p>
           </div>
+        </div>
+
+        {/* Accessibility live regions mirroring spoken output */}
+        <div className="hidden md:flex items-center gap-2">
+          {assertiveLiveText && (
+            <span
+              className="badge"
+              style={{
+                background: 'rgba(239,68,68,0.15)',
+                color: '#f87171',
+                border: '1px solid rgba(239,68,68,0.3)',
+              }}
+            >
+              Critical: {assertiveLiveText}
+            </span>
+          )}
+          {politeLiveText && (
+            <span
+              className="badge"
+              style={{
+                background: 'rgba(34,197,94,0.1)',
+                color: '#4ade80',
+                border: '1px solid rgba(34,197,94,0.2)',
+              }}
+            >
+              Polite: {politeLiveText}
+            </span>
+          )}
         </div>
 
         {/* Status indicators */}
@@ -1025,7 +866,6 @@ export default function App() {
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
-            const showBadge = item.id === 'tasks' && pendingTaskCount > 0;
             return (
               <button
                 key={item.id}
@@ -1035,14 +875,6 @@ export default function App() {
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="flex-1">{item.label}</span>
-                {showBadge && (
-                  <span
-                    className="w-5 h-5 rounded-full text-xs font-bold flex items-center justify-center"
-                    style={{ background: 'var(--accent)', color: '#000' }}
-                  >
-                    {pendingTaskCount}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -1063,7 +895,6 @@ export default function App() {
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
-            const showBadge = item.id === 'tasks' && pendingTaskCount > 0;
             return (
               <button
                 key={item.id}
@@ -1077,14 +908,6 @@ export default function App() {
               >
                 <Icon className="w-4 h-4" />
                 <span className="text-[10px] font-semibold">{item.shortLabel}</span>
-                {showBadge && (
-                  <span
-                    className="absolute top-0.5 right-2 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center"
-                    style={{ background: 'var(--accent)', color: '#000' }}
-                  >
-                    {pendingTaskCount}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -1111,18 +934,6 @@ export default function App() {
                   onRepeatSpoken={() => speechArbiter.repeat()}
                   onQuickCommand={(cmd) => processVoiceCommand(cmd)}
                   theme={preferences.theme}
-                />
-
-                <MetaGlassesHud
-                  deviceStatus={deviceStatus}
-                  onToggleDeviceSource={() =>
-                    setDeviceStatus((prev) => ({
-                      ...prev,
-                      activeSource: prev.activeSource === 'camera' ? 'meta_glasses' : 'camera',
-                    }))
-                  }
-                  onSimulateTap={handleMetaGesture}
-                  lastSpokenText={lastSpokenText}
                 />
 
                 {/* Camera Section */}
@@ -1185,6 +996,50 @@ export default function App() {
                         {isDescribingScene ? 'Describing…' : 'Describe Scene (Online AI)'}
                       </button>
                     </div>
+                  </div>
+
+                  {/* Compact camera status chip (replaces paragraph-style status after Start) */}
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-label="Camera status"
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border"
+                    style={{
+                      borderColor: 'var(--border)',
+                      background:
+                        isCameraActive && cameraStatus.state === 'connected'
+                          ? 'rgba(34,197,94,0.12)'
+                          : 'rgba(239,68,68,0.12)',
+                      color:
+                        isCameraActive && cameraStatus.state === 'connected'
+                          ? '#4ade80'
+                          : '#f87171',
+                      fontSize: '16px',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {isCameraActive && cameraStatus.state === 'connected' ? (
+                      <>
+                        <span
+                          className="w-2 h-2 rounded-full bg-green-500"
+                          style={{ boxShadow: '0 0 0 1px rgba(255,255,255,0.4)' }}
+                          aria-hidden="true"
+                        />
+                        Camera: Connected
+                      </>
+                    ) : (
+                      <>
+                        <span className="w-2 h-2 rounded-full bg-red-500" aria-hidden="true" />
+                        Not connected
+                      </>
+                    )}
+                    {typeof cameraStatus.battery === 'number' && cameraStatus.battery <= 20 && (
+                      <Battery
+                        className="w-3 h-3"
+                        style={{ color: 'currentColor', marginLeft: '2px' }}
+                        aria-hidden="true"
+                      />
+                    )}
                   </div>
 
                   <CameraFeed
@@ -1274,32 +1129,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Tab 4: Tasks */}
-            {activeTab === 'tasks' && (
-              <div className="slide-up">
-                <AgentTaskPanel
-                  tasks={tasks}
-                  onConfirmTask={handleConfirmTask}
-                  onCancelTask={handleCancelTask}
-                  onCreateSampleTask={handleCreateSampleTask}
-                />
-              </div>
-            )}
-
-            {/* Tab 5: Caregiver */}
-            {activeTab === 'caregiver' && (
-              <div className="slide-up">
-                <CaregiverDashboard
-                  logs={caregiverLogs}
-                  preferences={preferences}
-                  onUpdatePreferences={updatePreferences}
-                  onSendCheckInPing={() => speechArbiter.speak('Caregiver check-in ping received. Location verified.', { priority: 'info', bypassCooldown: true })}
-                  onOpenDiagnostics={() => setActiveTab('diagnostics')}
-                />
-              </div>
-            )}
-
-            {/* Tab 6: Diagnostics */}
+            {/* Tab 4: Diagnostics */}
             {activeTab === 'diagnostics' && (
               <div className="slide-up">
                 <DiagnosticsScreen
@@ -1320,6 +1150,13 @@ export default function App() {
             {activeTab === 'guide' && (
               <div className="slide-up">
                 <OnboardingFlow onComplete={() => setActiveTab('main')} />
+              </div>
+            )}
+
+            {/* Tab: Settings */}
+            {activeTab === 'settings' && (
+              <div className="slide-up">
+                <SettingsScreen />
               </div>
             )}
           </div>

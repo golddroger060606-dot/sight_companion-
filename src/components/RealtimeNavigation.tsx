@@ -229,7 +229,7 @@ export const RealtimeNavigation: React.FC<RealtimeNavigationProps> = ({
         if (speakBrief) {
           const firstStep = res.steps[0]?.instruction || 'Proceed forward';
           speechArbiter.speak(
-            `Route ready. ${Math.round(res.totalDistanceMeters)} meters total, about ${Math.round(res.totalDurationSeconds / 60)} minutes. First: ${firstStep}.`,
+            `Route ready. About ${Math.round(res.totalDistanceMeters)} metres total, roughly ${Math.round(res.totalDurationSeconds / 60)} minutes. First: ${firstStep}.`,
             { priority: 'confirm', bypassCooldown: true }
           );
           lastSpokenStepIndexRef.current = 0;

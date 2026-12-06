@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ShieldCheck, Volume2, Check, ArrowRight } from 'lucide-react';
 import { speechArbiter } from '../services/audioService';
+import { FIRST_RUN_DISCLAIMER_TEXT } from '../services/safetyWatchdog';
 
 interface OnboardingFlowProps {
   onComplete: () => void;
@@ -11,10 +12,10 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
   const [hasAcknowledgedSafety, setHasAcknowledgedSafety] = useState(false);
 
   const handleStep1SpokenIntro = () => {
-    speechArbiter.speak(
-      'Welcome to Sight Companion. Important safety check: This assistive tool supplements your cane or guide dog. It does not replace mobility aids or guarantee safety.',
-      { priority: 'important', bypassCooldown: true }
-    );
+    speechArbiter.speak(`Welcome to Sight Companion. ${FIRST_RUN_DISCLAIMER_TEXT}`, {
+      priority: 'important',
+      bypassCooldown: true,
+    });
     setStep(2);
   };
 
@@ -91,7 +92,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
                 style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}
               >
                 <p className="text-xs font-medium leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                  "This product assists but does NOT replace your white cane or guide dog. It must never claim to guarantee physical safety."
+                  "{FIRST_RUN_DISCLAIMER_TEXT}"
                 </p>
                 <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   Per PRD 1.1 Key Reality Checks: Always maintain primary mobility awareness using certified aids.
@@ -118,7 +119,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
                 Calibration Complete
               </h2>
               <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                Stereo cues and speech engine initialized. Phone camera and Meta smart glasses simulator are ready.
+                Stereo cues and speech engine initialized. Phone camera is ready.
               </p>
               <div
                 className="p-4 rounded-xl space-y-2 text-xs"

@@ -1,11 +1,17 @@
 import type { DetectorMetrics } from '../types/sightCompanion';
 import type { CameraStatus } from './camera/types';
 import { speechArbiter } from './audioService';
+import { diagnosticsService } from './diagnosticsService';
 
 export const CAMERA_LOST_MESSAGE = 'Camera lost. I cannot see. Please stop and use your cane.';
 export const CAMERA_CONNECTED_MESSAGE = 'Camera connected';
+export const CAMERA_NOT_FOUND_MESSAGE = 'Camera not found.';
+export const DETECTOR_NOT_READY_MESSAGE = 'Detector not ready.';
+export const READY_MESSAGE = 'Ready.';
 export const FIRST_RUN_DISCLAIMER_TEXT =
-  'This is an assistive aid, not a replacement for a cane or guide dog.';
+  'This is an assistive aid. Keep using your cane or guide dog. It cannot see stairs, curbs or walls.';
+export const FULL_SAFETY_NOTICE =
+  'This is an assistive aid, not a replacement for a cane or guide dog. I cannot detect stairs, curbs, walls, glass doors or holes, and I cannot tell you when it is safe to cross a road.';
 
 export interface StartupSelfTestState {
   speechWorking: boolean;
@@ -27,6 +33,7 @@ const LOST_REPEAT_INTERVAL_MS = 10000;
 const BATTERY_COOLDOWN_MS = 60000;
 const RSSI_COOLDOWN_MS = 45000;
 const INITIAL_CONNECT_GRACE_MS = 4000;
+const FAILURE_SPEAK_COOLDOWN_MS = 60000;
 
 export class SafetyWatchdog {
   private isLost = false;
@@ -37,6 +44,9 @@ export class SafetyWatchdog {
   private lastBatteryWarnAt = 0;
   private lastWarnedBatteryLevel: number | null = null;
   private lastRssiWarnAt = 0;
+
+  private lastFailureText = '';
+  private lastFailureSpokenAt = 0;
 
   private selfTest: StartupSelfTestState = {
     speechWorking: false,
@@ -62,6 +72,8 @@ export class SafetyWatchdog {
     this.lastBatteryWarnAt = 0;
     this.lastWarnedBatteryLevel = null;
     this.lastRssiWarnAt = 0;
+    this.lastFailureText = '';
+    this.lastFailureSpokenAt = 0;
   }
 
   public evaluate(params: {
@@ -117,9 +129,10 @@ export class SafetyWatchdog {
       this.selfTest.modelLoaded
     ) {
       this.selfTest.completed = true;
-      speechArbiter.speak(
-        'Startup self-test passed: camera found, frame received, model loaded, speech working.',
-        { priority: 'important', bypassCooldown: true }
+      speechArbiter.speak(READY_MESSAGE, { priority: 'important', bypassCooldown: true });
+      diagnosticsService.recordSuccess(
+        'safety',
+        `Startup self-test complete: speech ${this.selfTest.speechWorking ? 'ready' : 'pending'}, camera ${this.selfTest.cameraFound ? 'found' : 'not found'}, frame ${this.selfTest.frameReceived ? 'received' : 'not received'}, model ${this.selfTest.modelLoaded ? 'loaded' : 'not loaded'}.`
       );
     }
 
@@ -136,19 +149,51 @@ export class SafetyWatchdog {
       !isVisionHealthy && now - this.cameraStartedAt >= INITIAL_CONNECT_GRACE_MS;
 
     if (explicitFailure || startupTimedOut) {
-      if (!this.isLost) {
-        this.isLost = true;
-        this.lastLostSpokenAt = now;
-        speechArbiter.speak(CAMERA_LOST_MESSAGE, {
-          priority: 'critical',
-          bypassCooldown: true,
-        });
-      } else if (now - this.lastLostSpokenAt >= LOST_REPEAT_INTERVAL_MS) {
-        this.lastLostSpokenAt = now;
-        speechArbiter.speak(CAMERA_LOST_MESSAGE, {
-          priority: 'critical',
-          bypassCooldown: true,
-        });
+      let failureText: string | null = null;
+      if (
+        cameraStatus.state === 'lost' ||
+        cameraStatus.state === 'stale' ||
+        (cameraStatus.state === 'connected' && !frameFresh)
+      ) {
+        // No usable video -> safety-critical camera-lost warning (unchanged).
+        failureText = CAMERA_LOST_MESSAGE;
+      } else if (cameraStatus.state === 'error') {
+        failureText = CAMERA_NOT_FOUND_MESSAGE;
+      } else if (modelError || !modelLoaded) {
+        failureText = DETECTOR_NOT_READY_MESSAGE;
+      }
+
+      if (failureText) {
+        if (failureText === CAMERA_LOST_MESSAGE) {
+          // Safety-critical: keep the exact repeating camera-lost warning unchanged.
+          if (!this.isLost) {
+            this.isLost = true;
+            this.lastLostSpokenAt = now;
+            speechArbiter.speak(CAMERA_LOST_MESSAGE, {
+              priority: 'critical',
+              bypassCooldown: true,
+            });
+          } else if (now - this.lastLostSpokenAt >= LOST_REPEAT_INTERVAL_MS) {
+            this.lastLostSpokenAt = now;
+            speechArbiter.speak(CAMERA_LOST_MESSAGE, {
+              priority: 'critical',
+              bypassCooldown: true,
+            });
+          }
+        } else {
+          // Non-loss failures: speak the failure once per distinct failure.
+          if (
+            failureText !== this.lastFailureText ||
+            now - this.lastFailureSpokenAt >= FAILURE_SPEAK_COOLDOWN_MS
+          ) {
+            this.lastFailureText = failureText;
+            this.lastFailureSpokenAt = now;
+            speechArbiter.speak(failureText, {
+              priority: 'critical',
+              bypassCooldown: true,
+            });
+          }
+        }
       }
     } else if (isVisionHealthy && this.isLost) {
       this.isLost = false;

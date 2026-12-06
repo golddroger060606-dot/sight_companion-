@@ -21,6 +21,7 @@ import {
 import type { CameraStatus, CameraState } from '../services/camera/types';
 import type { DetectorMetrics } from '../types/sightCompanion';
 import type { SafetyWatchdogSnapshot } from '../services/safetyWatchdog';
+import { speechArbiter } from '../services/audioService';
 import {
   diagnosticsService,
   type DiagnosticLogEntry,
@@ -130,6 +131,17 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
     diagnosticsService.getEntries()
   );
   const [testToast, setTestToast] = useState<string | null>(null);
+  const [preflight, setPreflight] = useState<{
+    running: boolean;
+    summary: string | null;
+    checks: Array<{ id: string; label: string; pass: boolean | null; detail: string }>;
+    serverKeys: { GEMINI_API_KEY: string; GOOGLE_MAPS_API_KEY: string } | null;
+  }>({
+    running: false,
+    summary: null,
+    checks: [],
+    serverKeys: null,
+  });
 
   useEffect(() => {
     const unsub = diagnosticsService.subscribe(setLogEntries);
@@ -147,6 +159,101 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
     setTestToast('Test critical alert triggered.');
     setTimeout(() => setTestToast(null), 3000);
   };
+
+  async function runPreFlight(): Promise<void> {
+    setPreflight({ running: true, summary: null, checks: [], serverKeys: null });
+
+    const checks: Array<{ id: string; label: string; pass: boolean | null; detail: string }> = [];
+
+    const push = (id: string, label: string, pass: boolean | null, detail: string) => {
+      checks.push({ id, label, pass, detail });
+    };
+
+    // 1. Secure context (HTTPS / localhost) — geolocation & speech require it.
+    push('secure-context', 'Secure context (HTTPS)', Boolean(window.isSecureContext),
+      window.isSecureContext ? 'Secure context active.' : 'Not secure — geolocation may be blocked. Use HTTPS (Vercel) or the Android app.');
+
+    // 2. Geolocation permission.
+    try {
+      const geo = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+      const denied = geo.state === 'denied';
+      push('geolocation', 'Geolocation permission', !denied,
+        denied ? 'Location is blocked. Open app/device settings and allow location.' :
+          `Location: ${geo.state}.`);
+    } catch {
+      push('geolocation', 'Geolocation permission', null, 'Permission API not available.');
+    }
+
+    // 3. Microphone permission.
+    try {
+      const mic = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+      const denied = mic.state === 'denied';
+      push('microphone', 'Microphone permission', !denied,
+        denied ? 'Microphone is blocked. Open app/device settings and allow microphone.' :
+          `Microphone: ${mic.state}.`);
+    } catch {
+      push('microphone', 'Microphone permission', null, 'Permission API not available.');
+    }
+
+    // 4. Speech synthesis.
+    push('speech-synthesis', 'Text-to-speech', 'speechSynthesis' in window,
+      'speechSynthesis' in window ? 'TTS available.' : 'TTS not supported — spoken guidance unavailable.');
+
+    // 5. Speech recognition.
+    const hasRecognition = typeof (window as any).SpeechRecognition !== 'undefined' ||
+      typeof (window as any).webkitSpeechRecognition !== 'undefined';
+    push('speech-recognition', 'Voice commands (speech recognition)', hasRecognition,
+      hasRecognition ? 'Speech recognition available.' : 'Speech recognition not supported — use tap controls.');
+
+    // 6. Compass / orientation.
+    const hasCompass = typeof (window as any).DeviceOrientationEvent !== 'undefined';
+    push('compass', 'Compass / orientation', hasCompass,
+      hasCompass ? 'Compass sensor available (iOS requires a user gesture).' :
+        'Compass not available — heading-dependent guidance disabled.');
+
+    // 7. Online.
+    push('online', 'Internet connection', Boolean(navigator.onLine),
+      navigator.onLine ? 'Online.' : 'Offline — online Gemini features unavailable; local detection still works.');
+
+    // 8. Client must not hold a provider key for geocoding/routing.
+    const clientMapsKey = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY;
+    push('no-client-key', 'No provider key in client bundle', !clientMapsKey,
+      !clientMapsKey ? 'Client holds no Google Maps key for geocoding/routing.' :
+        'Client holds a map-tile key only (must be referrer/package restricted).');
+
+    // 9. Server-side keys via /api/preflight (informational; shown set / not set + last 4).
+    let serverKeys: { GEMINI_API_KEY: string; GOOGLE_MAPS_API_KEY: string } | null = null;
+    try {
+      const resp = await fetch('/api/preflight', { signal: AbortSignal.timeout(8000) });
+      if (resp.ok) {
+        const data = await resp.json();
+        serverKeys = data.serverKeys || null;
+      }
+    } catch {
+      // server endpoint unavailable in local dev; not a client failure.
+    }
+    setPreflight((prev) => ({ ...prev, serverKeys }));
+
+    const critical = checks.filter((c) =>
+      ['secure-context', 'geolocation', 'speech-synthesis'].includes(c.id)
+    );
+    const firstProblem = critical.find((c) => c.pass === false);
+    let summary: string;
+    if (firstProblem) {
+      summary = firstProblem.detail;
+    } else if (critical.every((c) => c.pass === true)) {
+      summary = 'Navigation ready.';
+    } else {
+      summary = 'Pre-flight incomplete — review the checks above.';
+    }
+
+    setPreflight((prev) => ({ ...prev, running: false, summary, checks }));
+
+    // Speak the one-line summary.
+    try {
+      speechArbiter.speak(summary, { priority: 'important', bypassCooldown: true });
+    } catch { }
+  }
 
   const stateBadge = formatStateBadge(cameraStatus.state);
   const errorEntries = logEntries.filter((e) => e.level === 'error');
@@ -524,6 +631,99 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
             <span>No secret keys in bundle (Maps key restricted by referrer/package)</span>
           </div>
         </div>
+      </div>
+
+      {/* Pre-flight checks */}
+      <div
+        className="rounded-xl p-4 space-y-3"
+        style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
+        role="region"
+        aria-label="Pre-flight checks"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+              <ShieldCheck className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              Pre-flight Checks
+            </h3>
+            <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              {preflight.summary ? preflight.summary : 'Run checks before navigating outdoors.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={preflight.running}
+            onClick={runPreFlight}
+            className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold transition-all
+              ${preflight.running
+                ? 'opacity-60 cursor-not-allowed'
+                : 'btn-primary'}`}
+            aria-label="Run pre-flight safety checks"
+          >
+            <Activity className={`w-4 h-4 ${preflight.running ? 'animate-pulse' : ''}`} />
+            {preflight.running ? 'Checking…' : 'Run Pre-flight'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          {preflight.checks.map((c) => {
+            const passed = c.pass === true;
+            const failed = c.pass === false;
+            return (
+              <div
+                key={c.id}
+                className="flex items-start gap-2 p-2.5 rounded-lg text-[11px] leading-snug"
+                style={{
+                  background: passed
+                    ? 'rgba(34,197,94,0.08)'
+                    : failed
+                    ? 'rgba(239,68,68,0.10)'
+                    : 'var(--bg-elevated)',
+                  border: `1px solid ${passed ? 'rgba(34,197,94,0.25)' : failed ? 'rgba(239,68,68,0.3)' : 'var(--border)'}`,
+                }}
+              >
+                <div
+                  className="shrink-0"
+                  style={{ color: passed ? '#4ade80' : failed ? '#f87171' : 'var(--text-muted)' }}
+                >
+                  {passed ? (
+                    <CheckCircle2 className="w-4 h-4" />
+                  ) : failed ? (
+                    <AlertTriangle className="w-4 h-4" />
+                  ) : (
+                    <Clock className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    {c.label}
+                  </p>
+                  <p className="text-[10px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {c.detail}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {preflight.serverKeys && (
+          <div className="border-t pt-2.5" style={{ borderColor: 'var(--border)' }}>
+            <p className="text-[10px] uppercase font-medium tracking-wider mb-1" style={{ color: 'var(--text-muted)' }}>
+              Server-side keys (Vercel) — shown as set / not set, last 4 only
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <div className="p-2 rounded-lg" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+                <span className="text-[10px] block mb-0.5" style={{ color: 'var(--text-muted)' }}>GEMINI_API_KEY</span>
+                <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{preflight.serverKeys.GEMINI_API_KEY}</span>
+              </div>
+              <div className="p-2 rounded-lg" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+                <span className="text-[10px] block mb-0.5" style={{ color: 'var(--text-muted)' }}>GOOGLE_MAPS_API_KEY</span>
+                <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{preflight.serverKeys.GOOGLE_MAPS_API_KEY}</span>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Last Errors & Diagnostic Event Log */}

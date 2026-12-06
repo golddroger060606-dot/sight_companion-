@@ -144,7 +144,7 @@ export const GiantSpeechControls: React.FC<GiantSpeechControlsProps> = ({
           className="text-base font-medium leading-relaxed"
           style={{ color: lastSpokenText ? 'var(--text-primary)' : 'var(--text-secondary)' }}
         >
-          {lastSpokenText || 'Tap anywhere or press a volume key to hear welcome and run startup self-test.'}
+          {lastSpokenText || 'No recent announcement.'}
         </p>
       </div>
 

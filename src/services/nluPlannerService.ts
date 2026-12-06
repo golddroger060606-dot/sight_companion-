@@ -1,26 +1,12 @@
-import { GoogleGenAI } from '@google/genai';
 import { AgentTask, FoodOrderStage, BookingStage, ChatMessage } from '../types/sightCompanion';
+import { sanitizeAiSpeech } from './aiSpeechSafety';
 
-const getApiKey = () => {
-  if (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEY) {
-    return process.env.GEMINI_API_KEY;
-  }
-  if (typeof import.meta !== 'undefined' && import.meta.env) {
-    return import.meta.env.VITE_GEMINI_API_KEY || '';
-  }
-  return '';
-};
-
-let aiInstance: GoogleGenAI | null = null;
-function getGenAI(): GoogleGenAI | null {
-  const key = getApiKey();
-  if (!aiInstance && key) {
-    aiInstance = new GoogleGenAI({ apiKey: key });
-  }
-  return aiInstance;
-}
-
-const CHAT_MODEL = 'gemini-2.0-flash';
+/**
+ * Conversational NLU fallback is handled by the server-side `/api/nlu` function,
+ * which holds the Gemini key in a server environment variable. The client never
+ * uses GEMINI_API_KEY / VITE_GEMINI_API_KEY. If the endpoint is unavailable the
+ * local fallback response below is used, so the app works with no Gemini key.
+ */
 
 export interface AssistantPlanResult {
   intent: string;
@@ -32,6 +18,7 @@ export interface AssistantPlanResult {
     | 'describe_scene'
     | 'local_obstacles_summary'
     | 'system_status'
+    | 'system_status_detail'
     | 'volume_louder'
     | 'rate_slower'
     | 'find_object'
@@ -107,11 +94,27 @@ export async function planAssistantAction(
     };
   }
 
+  if (lower === 'detailed status' || lower.includes('detailed system status') || lower.includes('full status')) {
+    return {
+      intent: 'system.status.detail',
+      actionType: 'system_status_detail',
+      spokenResponse: 'Reading detailed system status.',
+    };
+  }
+
   if (lower === 'status' || lower.includes('system status') || lower.includes('self test')) {
     return {
       intent: 'system.status',
       actionType: 'system_status',
       spokenResponse: 'Checking system status.',
+    };
+  }
+
+  if (lower === 'which way am i facing' || lower.includes('which way am i facing') || lower.includes('which way am i') || lower.includes('what direction am i facing')) {
+    return {
+      intent: 'system.status',
+      actionType: 'system_status',
+      spokenResponse: 'I do not currently track your facing direction. Use the compass on your device or maintain awareness of your surroundings.',
     };
   }
 
@@ -323,53 +326,35 @@ export async function planAssistantAction(
     };
   }
 
-  // Gemini Conversational NLU via gemini-2.0-flash
-  const ai = getGenAI();
-  if (ai) {
+  // Conversational NLU via the server-side /api/nlu function (key stays server-side).
+  if (typeof navigator === 'undefined' || navigator.onLine) {
     try {
-      const historyContext = (context.conversationHistory || [])
-        .slice(-6)
-        .map((m) => `${m.sender === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
-        .join('\n');
-
-      const userName = context.userProfile?.userName || 'Alex Morgan';
-
-      const prompt = `You are the conversational assistive AI engine for "Sight Companion", a smart vision assistant for blind and low-vision users. User: ${userName}.
-
-Conversation history:
-${historyContext || 'No previous messages.'}
-
-User query: "${userInput}"
-
-Provide a concise, helpful, direct response suitable for text chat and speech synthesis.
-Respond ONLY with this exact JSON structure (no markdown code blocks):
-{
-  "actionType": "general_chat",
-  "spokenResponse": "Concise verbal response under 25 words",
-  "fullChatResponse": "Helpful detailed response"
-}`;
-
-      const res = await ai.models.generateContent({
-        model: CHAT_MODEL,
-        contents: prompt,
-        config: {
-          temperature: 0.3,
-          maxOutputTokens: 512,
-        },
+      const resp = await fetch('/api/nlu', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userInput,
+          context: {
+            conversationHistory: context.conversationHistory,
+            userProfile: context.userProfile,
+          },
+        }),
       });
 
-      const rawText = res.text || '{}';
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(rawText);
+      const data = await resp.json().catch(() => ({}));
 
-      return {
-        intent: 'chat.general',
-        actionType: 'general_chat',
-        spokenResponse: parsed.spokenResponse || 'Here is what I found.',
-        fullChatResponse: parsed.fullChatResponse || parsed.spokenResponse || 'Understood.',
-      };
+      if (resp.ok && data?.ok) {
+        const spoken = sanitizeAiSpeech(data.spokenResponse || '') || 'Here is what I found.';
+        const full = sanitizeAiSpeech(data.fullChatResponse || '') || spoken;
+        return {
+          intent: 'chat.general',
+          actionType: 'general_chat',
+          spokenResponse: spoken,
+          fullChatResponse: full,
+        };
+      }
     } catch (e) {
-      console.warn('Gemini conversational NLU fallback:', e);
+      console.warn('Conversational NLU request failed, using local fallback:', e);
     }
   }
 

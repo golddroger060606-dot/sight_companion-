@@ -181,29 +181,6 @@ export interface UserPreferences {
   safetyAgreed: boolean;
 }
 
-export interface DeviceStatus {
-  activeSource: 'camera' | 'meta_glasses';
-  isGlassesConnected: boolean;
-  glassesModel: string;
-  batteryLevel: number;
-  temperatureState: 'normal' | 'warm' | 'hot';
-  fps: number;
-  streamResolution: string;
-  connectionQuality: 'excellent' | 'good' | 'degraded' | 'offline';
-}
-
-export interface CaregiverLog {
-  id: string;
-  timestamp: number;
-  eventType: 'hazard' | 'emergency' | 'task' | 'location_update' | 'check_in';
-  title: string;
-  severity?: 'critical' | 'warning' | 'info';
-  locationName: string;
-  lat: number;
-  lng: number;
-  details: string;
-}
-
 export interface PrimaryUserSession {
   isRecognized: boolean;
   confidence: number;

@@ -463,46 +463,46 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
               </div>
             )}
 
-            {/* Bottom honest status bar */}
-            <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
-              <div
-                className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold"
-                style={{
-                  background: !isVisionHealthy ? 'rgba(127,29,29,0.92)' : 'rgba(0,0,0,0.85)',
-                  border: `1px solid ${!isVisionHealthy ? 'rgba(239,68,68,0.6)' : 'rgba(255,255,255,0.12)'}`,
-                  color: '#fafafa',
-                }}
-              >
-                <span
-                  className="w-2 h-2 rounded-full animate-pulse"
-                  style={{
-                    background: !isVisionHealthy
-                      ? '#ef4444'
-                      : topHazard?.severity === 'critical'
-                      ? '#ef4444'
-                      : topHazard
-                      ? '#facc15'
-                      : '#4ade80',
-                  }}
-                  aria-hidden="true"
-                />
-                {!isVisionHealthy
-                  ? 'Camera or model unavailable — stop and use your cane'
-                  : topHazard
-                  ? topHazard.message
-                  : 'No obstacles detected (assistive aid only — keep using your cane)'}
-              </div>
-
-              {isSearchingObject && (
+            {/* Bottom honest status bar (shown only when attention is needed) */}
+            {!isVisionHealthy || topHazard ? (
+              <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
                 <div
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold"
-                  style={{ background: 'rgba(250,204,21,0.95)', color: '#000' }}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold"
+                  style={{
+                    background: !isVisionHealthy ? 'rgba(127,29,29,0.92)' : 'rgba(0,0,0,0.85)',
+                    border: `1px solid ${!isVisionHealthy ? 'rgba(239,68,68,0.6)' : 'rgba(255,255,255,0.12)'}`,
+                    color: '#fafafa',
+                  }}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                  Finding locally: {isSearchingObject}
+                  <span
+                    className="w-2 h-2 rounded-full animate-pulse"
+                    style={{
+                      background: !isVisionHealthy
+                        ? '#ef4444'
+                        : topHazard?.severity === 'critical'
+                        ? '#ef4444'
+                        : topHazard
+                        ? '#facc15'
+                        : '#4ade80',
+                    }}
+                    aria-hidden="true"
+                  />
+                  {!isVisionHealthy
+                    ? 'Camera or model unavailable — stop and use your cane'
+                    : topHazard?.message}
                 </div>
-              )}
-            </div>
+
+                {isSearchingObject && (
+                  <div
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold"
+                    style={{ background: 'rgba(250,204,21,0.95)', color: '#000' }}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                    Finding locally: {isSearchingObject}
+                  </div>
+                )}
+              </div>
+            ) : null}
           </div>
         )}
       </div>

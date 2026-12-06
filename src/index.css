@@ -162,7 +162,7 @@ body {
   border-radius: var(--radius-md);
   border: 2px solid transparent;
   cursor: pointer;
-  min-height: 44px;
+  min-height: 48px;
   transition: all 0.15s ease;
 }
 [data-theme='light'] .btn-primary {
@@ -182,7 +182,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   cursor: pointer;
-  min-height: 44px;
+  min-height: 48px;
   transition: all 0.15s ease;
 }
 .btn-ghost:hover {
@@ -195,7 +195,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   color: var(--text-primary);
-  min-height: 44px;
+  min-height: 48px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
   outline: none;
 }
@@ -212,7 +212,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  min-height: 44px;
+  min-height: 48px;
   border-radius: var(--radius-md);
   font-size: 13px;
   font-weight: 600;

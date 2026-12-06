@@ -1,25 +1,17 @@
-import { GoogleGenAI } from '@google/genai';
+/**
+ * Optional, user-requested "describe the scene" helper.
+ *
+ * The Gemini API key is NEVER used in the client. This module calls the
+ * server-side `/api/describe` function, which holds the key in a server
+ * environment variable. It is only invoked when online and only on an explicit
+ * user request. If the endpoint or upstream is unavailable the caller is told
+ * scene description is unavailable and local on-device detection continues.
+ *
+ * Never used for real-time obstacle warnings and never decides whether a path
+ * is clear.
+ */
 
-const getApiKey = () => {
-  if (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEY) {
-    return process.env.GEMINI_API_KEY;
-  }
-  if (typeof import.meta !== 'undefined' && import.meta.env) {
-    return import.meta.env.VITE_GEMINI_API_KEY || '';
-  }
-  return '';
-};
-
-let aiInstance: GoogleGenAI | null = null;
-function getGenAI(): GoogleGenAI | null {
-  const key = getApiKey();
-  if (!aiInstance && key) {
-    aiInstance = new GoogleGenAI({ apiKey: key });
-  }
-  return aiInstance;
-}
-
-const VISION_MODEL = 'gemini-2.0-flash';
+import { sanitizeAiSpeech } from './aiSpeechSafety';
 
 export interface SceneDescriptionResult {
   ok: boolean;
@@ -27,40 +19,29 @@ export interface SceneDescriptionResult {
   offlineOrUnavailable?: boolean;
 }
 
+const UNAVAILABLE_MESSAGE =
+  'Scene description is unavailable right now. Local obstacle detection remains active.';
+
 export function isOnlineSceneDescriptionAvailable(): { available: boolean; reason?: string } {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { available: false, reason: 'Offline — internet connection required for Gemini scene description.' };
-  }
-  if (!getApiKey()) {
-    return { available: false, reason: 'Gemini API key is not configured.' };
+    return {
+      available: false,
+      reason: 'Offline — internet connection required for scene description.',
+    };
   }
   return { available: true };
 }
 
-/**
- * Optional, user-requested "describe the scene" helper using Gemini when online.
- * Never used for real-time obstacle warnings and never decides whether a path is clear.
- */
 export async function describeSceneWithGemini(base64Image: string): Promise<SceneDescriptionResult> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
       ok: false,
       offlineOrUnavailable: true,
-      spokenSummary: 'Internet is unavailable. Cannot describe the scene with Gemini right now.',
+      spokenSummary: 'Internet is unavailable. Cannot describe the scene right now.',
     };
   }
 
-  const ai = getGenAI();
   const cleanBase64 = base64Image.replace(/^data:image\/\w+;base64,/, '');
-
-  if (!ai) {
-    return {
-      ok: false,
-      offlineOrUnavailable: true,
-      spokenSummary: 'Online scene description is not configured. Local obstacle detection remains active.',
-    };
-  }
-
   if (!cleanBase64) {
     return {
       ok: false,
@@ -68,55 +49,33 @@ export async function describeSceneWithGemini(base64Image: string): Promise<Scen
     };
   }
 
-  const prompt = `You are describing a camera snapshot for a blind or low-vision user who asked to "describe the scene".
-Give 1-2 concise, concrete, factual sentences about the room or outdoor setting, lighting, signs, doorways, and general layout.
-CRITICAL SAFETY RULES:
-- Do NOT state or imply that the path is clear, unobstructed, or safe to walk.
-- Do NOT issue navigation clearance decisions; real-time obstacle detection is handled locally on-device.
-- Respond with plain text only (no markdown, no JSON).`;
-
   try {
-    const response = await ai.models.generateContent({
-      model: VISION_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: 'image/jpeg',
-                data: cleanBase64,
-              },
-            },
-            { text: prompt },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0.2,
-        topP: 0.8,
-        maxOutputTokens: 256,
-      },
+    const resp = await fetch('/api/describe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64: cleanBase64, mimeType: 'image/jpeg' }),
     });
 
-    const text = (response.text || '').trim();
-    if (!text) {
+    const data = await resp.json().catch(() => ({}));
+
+    if (!resp.ok || !data?.ok) {
       return {
         ok: false,
-        spokenSummary: 'Could not obtain a scene description from Gemini.',
+        offlineOrUnavailable: data?.offlineOrUnavailable ?? true,
+        spokenSummary: data?.spokenSummary || UNAVAILABLE_MESSAGE,
       };
     }
 
     return {
       ok: true,
-      spokenSummary: text,
+      spokenSummary: sanitizeAiSpeech(data.spokenSummary || '') || UNAVAILABLE_MESSAGE,
     };
   } catch (err) {
-    console.warn('Optional Gemini scene description failed:', err);
+    console.warn('Optional scene description request failed:', err);
     return {
       ok: false,
       offlineOrUnavailable: true,
-      spokenSummary: 'Scene description request failed. Local obstacle detection remains active.',
+      spokenSummary: UNAVAILABLE_MESSAGE,
     };
   }
 }

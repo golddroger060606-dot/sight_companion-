@@ -1,0 +1,64 @@
+- generic [ref=e3]:
+  - dialog "Sight Companion start screen" [ref=e4]:
+    - generic [ref=e5]:
+      - generic [ref=e6]: Sight Companion
+      - heading "Tap anywhere or press Space to start" [level=2] [ref=e8]
+      - paragraph [ref=e9]: Welcome to Sight Companion. Tap anywhere or press Space to start.
+  - banner [ref=e10]:
+    - generic [ref=e16]:
+      - heading "Sight Companion" [level=1] [ref=e17]
+      - paragraph [ref=e18]: AI Assistive Vision
+    - generic [ref=e19]:
+      - button "Mute" [ref=e20]
+      - button [ref=e162]
+  - generic [ref=e29]:
+    - navigation [ref=e163]:
+      - button "Vision" [ref=e164]
+      - button "Calibrate" [ref=e169]
+      - button "Chat" [ref=e177]
+      - button "Nav" [ref=e181]
+      - button "Diag" [ref=e187]
+      - button "Settings" [ref=e191]
+      - button "Guide" [ref=e196]
+    - main [ref=e72]:
+      - generic [ref=e74]:
+        - region "Voice Assistant Controls" [ref=e75]:
+          - button "Push to talk. Tap or press a hardware volume key to speak a command." [ref=e76]:
+            - generic [ref=e77]: Push to Talk
+            - generic [ref=e82]: "Primary: tap here or press Volume Up / Down key"
+          - region "Last Spoken Announcement" [ref=e83]:
+            - generic [ref=e84]:
+              - generic [ref=e85]:
+                - generic [ref=e90]: Last announcement
+                - generic [ref=e91]: Alex Morgan
+              - button "Repeat last spoken announcement" [ref=e92] [cursor=pointer]: Repeat
+            - paragraph [ref=e96]: No recent announcement.
+          - generic [ref=e97]:
+            - generic [ref=e98]: Optional wake word OFF (Push-to-Talk active)
+            - button "Enable optional wake word listening" [ref=e101]: "Wake Word: OFF"
+          - generic [ref=e102]:
+            - generic [ref=e103]: Type a voice command
+            - textbox "Type a voice command" [ref=e104]:
+              - /placeholder: "Type a command: \"what is around me\", \"status\", \"louder\"…"
+            - button "Send typed command" [disabled] [ref=e105] [cursor=pointer]: Send
+          - generic [ref=e108]:
+            - paragraph [ref=e109]: Voice & tap commands
+            - generic [ref=e116]:
+              - 'button "Run command: start" [ref=e117] [cursor=pointer]': start
+              - 'button "Run command: stop" [ref=e118] [cursor=pointer]': stop
+              - 'button "Run command: what is around me" [ref=e119] [cursor=pointer]': what is around me
+              - 'button "Run command: repeat" [ref=e120] [cursor=pointer]': repeat
+              - 'button "Run command: status" [ref=e121] [cursor=pointer]': status
+              - 'button "Run command: louder" [ref=e122] [cursor=pointer]': louder
+              - 'button "Run command: slower" [ref=e123] [cursor=pointer]': slower
+        - generic [ref=e124]:
+          - generic [ref=e125]:
+            - heading "Local AI Vision (YOLOv8n On-Device)" [level=2] [ref=e130]
+            - generic [ref=e131]:
+              - button "Start" [ref=e132]
+              - button "Calibrate" [ref=e136] [cursor=pointer]
+              - button "Describe Scene (Online AI)" [ref=e143] [cursor=pointer]
+          - status "Camera status" [ref=e148]: Not connected
+          - generic [ref=e159]:
+            - paragraph [ref=e160]: Camera Standby
+            - paragraph [ref=e161]: Tap "Start" or say "start" to begin local obstacle detection
