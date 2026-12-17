@@ -38,6 +38,7 @@ interface DiagnosticsScreenProps {
   isOnline?: boolean;
   keepVideoOnDevice?: boolean;
   keepAudioOnDevice?: boolean;
+  speechLatencyMs?: number | null;
 }
 
 function formatStateBadge(state: CameraState): { bg: string; color: string; border: string } {
@@ -126,6 +127,7 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
   isOnline = true,
   keepVideoOnDevice = true,
   keepAudioOnDevice = true,
+  speechLatencyMs = undefined,
 }) => {
   const [logEntries, setLogEntries] = useState<DiagnosticLogEntry[]>(() =>
     diagnosticsService.getEntries()
@@ -547,8 +549,52 @@ export const DiagnosticsScreen: React.FC<DiagnosticsScreenProps> = ({
               <ShieldAlert className="w-4 h-4" />
               Test Alert
             </button>
+            </div>
           </div>
-        </div>
+
+          {/* Detection-to-speech latency readout */}
+          <div
+            className="pt-3 border-t grid grid-cols-2 gap-2"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <div className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-[11px]">
+              <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              <div className="min-w-0">
+                <p className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  Detection-to-speech latency
+                </p>
+                <p className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  Frame to speech start; target under 700 ms
+                </p>
+              </div>
+            </div>
+            <div
+              className="flex items-end gap-1 px-2.5 py-2 rounded-lg text-[11px]"
+              style={{
+                background: speechLatencyMs == null ? 'var(--bg-elevated)' : 'rgba(34,197,94,0.08)',
+                border: `1px solid ${speechLatencyMs == null ? 'var(--border)' : 'rgba(34,197,94,0.25)'}`,
+              }}
+            >
+              <span
+                className="font-semibold"
+                style={{
+                  color:
+                    speechLatencyMs == null
+                      ? 'var(--text-secondary)'
+                      : speechLatencyMs > 700
+                      ? '#f87171'
+                      : '#4ade80',
+                }}
+              >
+                {speechLatencyMs == null ? 'n/a' : `${speechLatencyMs} ms`}
+              </span>
+              {speechLatencyMs == null ? null : (
+                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  last spoken alert
+                </span>
+              )}
+            </div>
+          </div>
 
         {/* Startup Self-Test Checklist */}
         <div className="pt-3 border-t grid grid-cols-2 sm:grid-cols-4 gap-2" style={{ borderColor: 'var(--border)' }}>

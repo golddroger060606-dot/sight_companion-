@@ -1,37 +1,39 @@
-import React, { useEffect } from 'react';
-import { ShieldAlert, PhoneCall, MapPin, XCircle, Siren } from 'lucide-react';
-import { EmergencyState } from '../types/sightCompanion';
+import React, { useEffect, useRef } from 'react';
+import { ShieldAlert, PhoneCall, MapPin, XCircle, Siren, Share2 } from 'lucide-react';
+import type { EmergencyState } from '../types/sightCompanion';
 import { earcons, speechArbiter } from '../services/audioService';
+import { emergencySpeechFor } from '../services/emergencyService';
 
 interface EmergencyModalProps {
   emergencyState: EmergencyState;
   onCancelEmergency: () => void;
-  onTriggerNow: () => void;
 }
 
 export const EmergencyModal: React.FC<EmergencyModalProps> = ({
   emergencyState,
   onCancelEmergency,
-  onTriggerNow,
 }) => {
   if (!emergencyState.isActive) return null;
 
-  useEffect(() => {
-    if (emergencyState.cancelCountdown > 0) {
-      earcons.playEmergency();
-      speechArbiter.speak(
-        `Calling for help in ${emergencyState.cancelCountdown} seconds. Say cancel to stop.`,
-        { priority: 'critical', bypassCooldown: true }
-      );
-    } else if (emergencyState.cancelCountdown === 0) {
-      speechArbiter.speak(
-        'Emergency alert dispatched to contacts and local emergency services. Sharing live location.',
-        { priority: 'critical', bypassCooldown: true }
-      );
-    }
-  }, [emergencyState.cancelCountdown]);
+  const isCountingDown = emergencyState.status === 'countdown';
+  const lastStatusRef = useRef<EmergencyState['status'] | undefined>(undefined);
 
-  const isCountingDown = emergencyState.cancelCountdown > 0;
+  useEffect(() => {
+    const announcement = emergencySpeechFor(emergencyState, lastStatusRef.current);
+    lastStatusRef.current = emergencyState.status;
+
+    if (announcement) {
+      if (emergencyState.status === 'countdown') {
+        earcons.playEmergency();
+      }
+      speechArbiter.speak(announcement, { priority: 'critical', bypassCooldown: true });
+    }
+  }, [emergencyState.status, emergencyState.cancelCountdown, emergencyState.isActive]);
+
+  const hasLocation = emergencyState.coordinates !== null;
+  const locationText = hasLocation
+    ? `Location: ${emergencyState.coordinates!.lat.toFixed(5)}, ${emergencyState.coordinates!.lng.toFixed(5)} (device GPS)`
+    : 'Location unavailable — GPS permission not granted.';
 
   return (
     <div
@@ -49,7 +51,6 @@ export const EmergencyModal: React.FC<EmergencyModalProps> = ({
           boxShadow: '0 0 60px rgba(239,68,68,0.2)',
         }}
       >
-        {/* Icon */}
         <div
           className="w-16 h-16 rounded-2xl flex items-center justify-center mb-5"
           style={{ background: 'rgba(239,68,68,0.15)', border: '1px solid rgba(239,68,68,0.3)' }}
@@ -62,14 +63,13 @@ export const EmergencyModal: React.FC<EmergencyModalProps> = ({
           className="text-2xl font-bold tracking-tight mb-1"
           style={{ color: '#fafafa' }}
         >
-          {isCountingDown ? 'Emergency Triggered' : 'SOS Dispatched'}
+          {isCountingDown ? 'SOS — Countdown' : 'SOS Active'}
         </h2>
 
         <p className="text-sm mb-5" style={{ color: '#a1a1aa' }}>
           {emergencyState.reason || 'Manual SOS trigger'}
         </p>
 
-        {/* Countdown or dispatched info */}
         {isCountingDown ? (
           <div
             className="w-full rounded-xl p-5 mb-5 text-center"
@@ -87,61 +87,52 @@ export const EmergencyModal: React.FC<EmergencyModalProps> = ({
           </div>
         ) : (
           <div
-            className="w-full rounded-xl p-4 mb-5 space-y-2.5 text-left"
-            style={{ background: 'rgba(0,0,0,0.5)', border: '1px solid rgba(34,197,94,0.2)' }}
+            className="w-full rounded-xl p-5 mb-5 space-y-3 text-left"
+            style={{ background: 'rgba(0,0,0,0.5)', border: '1px solid rgba(239,68,68,0.3)' }}
           >
-            <div className="flex items-center gap-2 text-sm font-medium" style={{ color: '#4ade80' }}>
-              <PhoneCall className="w-4 h-4" />
-              Notifying contacts
-            </div>
-            <ul className="space-y-1 pl-6">
-              {emergencyState.contactsNotified.map((c) => (
-                <li key={c} className="text-sm" style={{ color: '#a1a1aa' }}>
-                  {c}
-                </li>
-              ))}
-            </ul>
-            <div className="flex items-center gap-2 text-xs" style={{ color: '#facc15' }}>
+            {emergencyState.status === 'dialerOpened' && (
+              <>
+                <div className="flex items-center gap-2 text-sm font-medium" style={{ color: '#facc15' }}>
+                  <PhoneCall className="w-4 h-4" />
+                  Phone dialer opened
+                </div>
+                <p className="text-sm" style={{ color: '#a1a1aa' }}>
+                  Press the green call button to call the emergency number.
+                </p>
+              </>
+            )}
+            {emergencyState.status === 'smsPrepared' && (
+              <>
+                <div className="flex items-center gap-2 text-sm font-medium" style={{ color: '#facc15' }}>
+                  <Share2 className="w-4 h-4" />
+                  Location message prepared
+                </div>
+                <p className="text-sm" style={{ color: '#a1a1aa' }}>
+                  An SMS/share draft with your location link is ready. It has{' '}
+                  <span style={{ color: '#f87171', fontWeight: 600 }}>not</span> been sent — you must send it yourself.
+                </p>
+              </>
+            )}
+            <div className="flex items-center gap-2 text-xs" style={{ color: '#a1a1aa' }}>
               <MapPin className="w-3.5 h-3.5" />
-              {emergencyState.coordinates
-                ? `${emergencyState.coordinates.lat.toFixed(4)}, ${emergencyState.coordinates.lng.toFixed(4)}`
-                : '37.7749° N, 122.4194° W'}
+              <span>{locationText}</span>
             </div>
           </div>
         )}
 
-        {/* Actions */}
-        <div className="w-full flex flex-col sm:flex-row gap-3">
-          <button
-            type="button"
-            onClick={onCancelEmergency}
-            className="flex-1 py-3.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all"
-            style={{
-              background: 'var(--bg-elevated)',
-              border: '1px solid var(--border-accent)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <XCircle className="w-4 h-4" />
-            Cancel SOS
-          </button>
-
-          {isCountingDown && (
-            <button
-              type="button"
-              onClick={onTriggerNow}
-              className="flex-1 py-3.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all"
-              style={{
-                background: '#dc2626',
-                border: '1px solid rgba(239,68,68,0.4)',
-                color: '#fff',
-              }}
-            >
-              <ShieldAlert className="w-4 h-4" />
-              Dispatch Now
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={onCancelEmergency}
+          className="w-full py-3.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all"
+          style={{
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-accent)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <XCircle className="w-4 h-4" />
+          Cancel SOS
+        </button>
       </div>
     </div>
   );

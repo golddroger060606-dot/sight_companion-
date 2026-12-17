@@ -1,8 +1,17 @@
 import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
-const root = 'C:\\Users\\shind\\project';
+// Resolve the project root from the script location so this works on Windows,
+// macOS, Linux, and CI/Vercel without any hardcoded personal path.
+// PREFLIGHT_ROOT may override it (e.g. a monorepo CI checkout).
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const inferredRoot = path.resolve(scriptDir, '..');
+const root =
+  process.env.PREFLIGHT_ROOT ||
+  (fs.existsSync(path.join(inferredRoot, 'package.json')) ? inferredRoot : process.cwd());
+
 const skipDirs = new Set(['node_modules', '.git', 'dist', 'coverage', 'build', '.kilo']);
 const secretPatterns = [
   { name: 'AIza key', re: /AIza[0-9A-Za-z_-]{30,}/g },
@@ -30,7 +39,7 @@ function note(label, ok, detail = '') {
   }
 }
 
-// 1. Working-tree source scan (secrets must not live in source)
+// Walk every text file under `dir`, including .md files, skipping heavy/binary dirs.
 function walkTextFiles(dir, cb) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -40,8 +49,11 @@ function walkTextFiles(dir, cb) {
     }
     const ext = path.extname(entry.name).toLowerCase();
     const base = entry.name.toLowerCase();
-    if (!['.ts', '.tsx', '.js', '.jsx', '.html', '.json', '.md', '.txt', '.ino'].includes(ext) &&
-        base !== '.env' && base !== '.env.example') continue;
+    const scannable =
+      ['.ts', '.tsx', '.js', '.jsx', '.html', '.json', '.md', '.txt', '.ino'].includes(ext) ||
+      base === '.env' ||
+      base === '.env.example';
+    if (!scannable) continue;
     try {
       if (fs.statSync(full).size > 2_000_000) continue;
     } catch { continue; }
@@ -49,9 +61,10 @@ function walkTextFiles(dir, cb) {
   }
 }
 
+// 1. Working-tree source scan (secrets must not live in source, .md files included)
 let sourceHits = 0;
 walkTextFiles(root, (file, text) => {
-  const rel = file.replace(root + '\\', '');
+  const rel = path.relative(root, file);
   for (const p of secretPatterns) {
     p.re.lastIndex = 0;
     if (p.re.test(text)) {
@@ -97,7 +110,7 @@ note('Production build succeeds', buildOk);
 let distHits = 0;
 if (buildOk) {
   walkTextFiles(path.join(root, 'dist'), (file, text) => {
-    const rel = file.replace(path.join(root, 'dist') + '\\', '');
+    const rel = path.relative(path.join(root, 'dist'), file);
     for (const p of distPatterns) {
       p.re.lastIndex = 0;
       if (p.re.test(text)) {

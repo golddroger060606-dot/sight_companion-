@@ -138,7 +138,7 @@ export async function planAssistantAction(
     return {
       intent: 'emergency.trigger',
       actionType: 'emergency',
-      spokenResponse: 'Calling for emergency assistance.',
+      spokenResponse: 'SOS started. The phone dialer opens after a five second cancel countdown. Say cancel to stop.',
     };
   }
 

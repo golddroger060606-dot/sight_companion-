@@ -67,9 +67,11 @@ pattern or baked-in `VITE_*KEY` appears in `dist/`. `.env*` is gitignored and
 `.env.example` contains names only.
 
 **Owner action (before Stage 0):**
-1. Revoke/delete the exposed key `AIzaSyBdcQFvi4sspCNJkr2YroM_KuTI9_BqRmE` in
-   Google Cloud Console → APIs & Services → Credentials (do not paste it
-   anywhere; it is already considered compromised).
+1. The exposed key text was removed from this document: `[REVOKED KEY REMOVED]`.
+   Revoke/delete the exposed key in Google Cloud Console → APIs & Services →
+   Credentials. It is already considered compromised — do not paste it anywhere
+   or commit it. If the repository was pushed, purge the key from git history
+   (e.g. git-filter-repo / BFG) and rotate any downstream services.
 2. Create a new server-side key (restrict to Geocoding API + Routes API), set it
    as `GOOGLE_MAPS_API_KEY` in Vercel project Settings → Environment Variables
    for Production and Preview, then redeploy (env var changes apply only to new

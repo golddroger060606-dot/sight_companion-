@@ -19,7 +19,7 @@ const MODEL_CACHE_NAME = 'sight-companion-onnx-v1';
 const DEFAULT_MODEL_URL = '/models/yolov8n.onnx';
 
 type IncomingMessage =
-  | { type: 'INIT'; modelUrl?: string; scoreThreshold?: number; iouThreshold?: number }
+  | { type: 'INIT'; modelUrl?: string; scoreThreshold?: number; iouThreshold?: number; labels?: string[] }
   | { type: 'FRAME'; bitmap: ImageBitmap; timestamp: number; inputSize: number }
   | { type: 'CONFIG'; scoreThreshold?: number; iouThreshold?: number }
   | { type: 'DISPOSE' };
@@ -37,6 +37,10 @@ let fixedModelSize: number | null = 640;
 let activeBackend: ExecutionBackend = 'initializing';
 let scoreThreshold = 0.35;
 let iouThreshold = 0.45;
+
+/** Label list from the loaded model config; falls back to COCO-80. Detection
+ *  never reports a label absent from this list. */
+let modelLabels: readonly string[] = COCO_CLASSES;
 
 let isProcessing = false;
 let pendingFrame: PendingFrame | null = null;
@@ -238,7 +242,7 @@ function decodeYoloOutput(
   const channelsFirst = d1 < d2; // true for [1, 84, 8400]
   const numChannels = channelsFirst ? d1 : d2;
   const numAnchors = channelsFirst ? d2 : d1;
-  const numClasses = Math.min(COCO_CLASSES.length, numChannels - 4);
+  const numClasses = Math.min(modelLabels.length, numChannels - 4);
   if (numClasses <= 0 || numAnchors <= 0) return [];
 
   const raw: RawYoloDetection[] = [];
@@ -273,7 +277,7 @@ function decodeYoloOutput(
 
       raw.push({
         classId: bestClass,
-        label: COCO_CLASSES[bestClass] || `class_${bestClass}`,
+        label: modelLabels[bestClass] || `class_${bestClass}`,
         confidence: bestScore,
         bbox: { x: x1, y: y1, width: bw, height: bh },
       });
@@ -304,7 +308,7 @@ function decodeYoloOutput(
 
       raw.push({
         classId: bestClass,
-        label: COCO_CLASSES[bestClass] || `class_${bestClass}`,
+        label: modelLabels[bestClass] || `class_${bestClass}`,
         confidence: bestScore,
         bbox: { x: x1, y: y1, width: bw, height: bh },
       });
@@ -437,6 +441,9 @@ self.onmessage = async (event: MessageEvent<IncomingMessage>) => {
   if (msg.type === 'INIT') {
     if (typeof msg.scoreThreshold === 'number') scoreThreshold = msg.scoreThreshold;
     if (typeof msg.iouThreshold === 'number') iouThreshold = msg.iouThreshold;
+    if (Array.isArray(msg.labels) && msg.labels.every((l) => typeof l === 'string')) {
+      modelLabels = msg.labels.slice();
+    }
     try {
       await initSession(msg.modelUrl || DEFAULT_MODEL_URL);
     } catch (err) {

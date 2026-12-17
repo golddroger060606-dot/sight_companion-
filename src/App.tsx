@@ -52,6 +52,13 @@ import {
   CAMERA_LOST_MESSAGE,
   type SafetyWatchdogSnapshot,
 } from './services/safetyWatchdog';
+import {
+  initialEmergencyState,
+  startEmergencyState,
+  cancelEmergencyState,
+  buildSosMessage,
+  DEFAULT_EMERGENCY_NUMBER,
+} from './services/emergencyService';
 
 import { CameraFeed } from './components/CameraFeed';
 import { CalibrationScreen } from './components/CalibrationScreen';
@@ -101,6 +108,7 @@ export default function App() {
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [currentLocation, setCurrentLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [hasAcknowledgedFirstRun, setHasAcknowledgedFirstRun] = useState<boolean>(() => {
     try {
       return localStorage.getItem('sight_companion_first_run_ack') === 'true';
@@ -157,11 +165,9 @@ export default function App() {
     const defaults: UserPreferences = {
       userName: 'Alex Morgan',
       visualCondition: 'total_blindness',
-      emergencyContact: {
-        name: 'Sarah Connor (Caregiver)',
-        phone: '+1-555-0192',
-        relationship: 'Primary Caregiver',
-      },
+      emergencyContacts: [],
+      emergencyNumber: '112',
+      emergencyConsent: false,
       preferredWakeWord: 'bro',
       verbosity: 'standard',
       speechRate: 1.0,
@@ -174,6 +180,7 @@ export default function App() {
       keepVideoOnDevice: true,
       keepAudioOnDevice: true,
       safetyAgreed: true,
+      freeSpaceAlertsEnabled: false,
     };
     try {
       const saved = localStorage.getItem('sight_companion_preferences');
@@ -220,19 +227,14 @@ export default function App() {
           userName: newPref.userName,
         };
       }
+      if (typeof newPref.freeSpaceAlertsEnabled === 'boolean') {
+        localVisionEngine.setFreeSpaceEnabled(newPref.freeSpaceAlertsEnabled);
+      }
       return next;
     });
   }, []);
 
-  const [emergencyState, setEmergencyState] = useState<EmergencyState>({
-    isActive: false,
-    triggeredAt: null,
-    cancelCountdown: 5,
-    reason: '',
-    coordinates: { lat: 37.7749, lng: -122.4194 },
-    contactsNotified: ['Caregiver Sarah (Mobile: +1-555-0192)', 'Emergency 911 Dispatch'],
-    caregiverStreamActive: false,
-  });
+  const [emergencyState, setEmergencyState] = useState<EmergencyState>(initialEmergencyState);
 
   const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -253,6 +255,10 @@ export default function App() {
   useEffect(() => {
     speechArbiter.setRate(preferences.speechRate);
   }, [preferences.speechRate]);
+
+  useEffect(() => {
+    localVisionEngine.setFreeSpaceEnabled(preferences.freeSpaceAlertsEnabled ?? false);
+  }, [preferences.freeSpaceAlertsEnabled]);
 
   useEffect(() => {
     const unsub = speechArbiter.subscribe((speaking, text, priority?: SpeechPriority) => {
@@ -317,11 +323,11 @@ export default function App() {
     if (!navigator.geolocation) return;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        if (pos.coords.speed !== null && !isNaN(pos.coords.speed)) {
-          setCurrentVelocityKmh(Math.max(0, pos.coords.speed * 3.6));
-        } else {
-          setCurrentVelocityKmh(null);
-        }
+        const speedKmh =
+          pos.coords.speed !== null && !isNaN(pos.coords.speed) ? pos.coords.speed * 3.6 : null;
+        setCurrentVelocityKmh(speedKmh ?? null);
+        localVisionEngine.setUserSpeedKmh(speedKmh);
+        setCurrentLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 2000 }
@@ -671,6 +677,7 @@ export default function App() {
     isUserInteracting: false,
     userVelocityKmh: currentVelocityKmh,
   });
+  const lastFreeSpaceWarningRef = useRef<{ time: number; distance: number } | null>(null);
 
   useEffect(() => {
     speechEvalStateRef.current = {
@@ -700,6 +707,38 @@ export default function App() {
           userVelocityKmh: evalState.userVelocityKmh,
         });
       }
+
+      // Experimental free-space / unknown-obstacle layer (off by default).
+      // Warns about anything in the central corridor even when the class is
+      // unknown; never claims the path is clear. Fresh ultrasonic readings
+      // are preferred as the central-beam distance.
+      if (localVisionEngine.getFreeSpaceEnabled() && safetySnapshot.isVisionHealthy) {
+        const freeSpace = localVisionEngine.getLatestFreeSpace();
+        const config = localVisionEngine.getModelConfig();
+        const userSpeedMps = localVisionEngine.getUserSpeedMps();
+        if (freeSpace && freeSpace.aheadM != null) {
+          let centralDist = freeSpace.aheadM;
+          const us = ultrasonicSensorBridge.getFreshReading();
+          if (us && us.valid !== false) {
+            centralDist = us.distanceMeters;
+          }
+          const ttc = centralDist / Math.max(0.1, userSpeedMps);
+          const now = Date.now();
+          const due =
+            !lastFreeSpaceWarningRef.current ||
+            now - lastFreeSpaceWarningRef.current.time >= 4000 ||
+            Math.abs(centralDist - lastFreeSpaceWarningRef.current.distance) >= 0.5;
+          if (ttc <= config.freeSpace.importantTtcSec && due) {
+            lastFreeSpaceWarningRef.current = { time: now, distance: centralDist };
+            const spoken = `Something ahead, ${formatSpokenDistance(centralDist)}.`;
+            speechArbiter.speak(spoken, { priority: 'important', bypassCooldown: true });
+            diagnosticsService.recordInfo(
+              'audio',
+              `Free-space alert (experimental): ${spoken} (TTC ${ttc.toFixed(1)} s)`
+            );
+          }
+        }
+      }
     });
 
     return () => {
@@ -708,26 +747,103 @@ export default function App() {
   }, [isCameraActive]);
 
   const triggerEmergency = (reason: string) => {
-    setEmergencyState({
-      isActive: true,
-      triggeredAt: Date.now(),
-      cancelCountdown: 5,
-      reason,
-      coordinates: { lat: 37.7749, lng: -122.4194 },
-      contactsNotified: ['Caregiver Sarah (+1-555-0192)', 'Emergency 911 Dispatch'],
-      caregiverStreamActive: true,
-    });
+    setEmergencyState(startEmergencyState(reason, currentLocation ?? null));
   };
 
   const cancelEmergency = () => {
     if (countdownTimerRef.current) clearTimeout(countdownTimerRef.current);
-    setEmergencyState((prev: EmergencyState) => ({ ...prev, isActive: false, cancelCountdown: 5 }));
+    setEmergencyState(cancelEmergencyState(emergencyState));
     speechArbiter.speak('Emergency call cancelled.', { priority: 'confirm', bypassCooldown: true });
   };
 
-  const dispatchEmergencyNow = () => {
-    setEmergencyState((prev: EmergencyState) => ({ ...prev, cancelCountdown: 0 }));
-  };
+  const smsPreparedRef = useRef<boolean>(false);
+
+  const openPhoneDialer = useCallback((number: string) => {
+    if (typeof window === 'undefined') return;
+    const url = `tel:${encodeURIComponent(number)}`;
+    try {
+      const opened = window.open(url, '_blank');
+      if (!opened) {
+        window.location.href = url;
+      }
+    } catch {
+      try {
+        window.location.href = url;
+      } catch {}
+    }
+  }, []);
+
+  const shareSosMessage = useCallback((message: string): 'share sheet' | 'sms draft' | 'none' => {
+    if (typeof window === 'undefined') return 'none';
+    const share = (navigator as { share?: (data: { title: string; text: string }) => Promise<void> }).share;
+    if (share) {
+      try {
+        share({ title: 'SOS — Sight Companion', text: message });
+        return 'share sheet';
+      } catch {
+        // fall through to sms: link
+      }
+    }
+    try {
+      window.location.href = `sms:?body=${encodeURIComponent(message)}`;
+      return 'sms draft';
+    } catch {
+      return 'none';
+    }
+  }, []);
+
+  // Honest SOS orchestration: countdown -> phone dialer -> SMS/share draft.
+  // Nothing is ever claimed as sent or dispatched.
+  useEffect(() => {
+    if (!emergencyState.isActive) {
+      smsPreparedRef.current = false;
+      return;
+    }
+
+    // Countdown reached zero: open the phone dialer.
+    if (emergencyState.status === 'countdown' && emergencyState.cancelCountdown === 0) {
+      setEmergencyState((prev) => ({ ...prev, status: 'dialerOpened' }));
+      return;
+    }
+
+    if (emergencyState.status === 'dialerOpened') {
+      const number = preferences.emergencyNumber || DEFAULT_EMERGENCY_NUMBER;
+      speechArbiter.speak(
+        'Opening the phone dialer. Press the green call button.',
+        { priority: 'critical', bypassCooldown: true },
+      );
+      openPhoneDialer(number);
+      const timer = setTimeout(() => {
+        setEmergencyState((prev) => ({ ...prev, status: 'smsPrepared' }));
+      }, 2000);
+      return () => clearTimeout(timer);
+    }
+
+    if (emergencyState.status === 'smsPrepared' && !smsPreparedRef.current) {
+      smsPreparedRef.current = true;
+      const message = buildSosMessage({
+        coordinates: emergencyState.coordinates,
+        contacts: preferences.emergencyContacts,
+        userName: preferences.userName,
+      });
+      const opened = shareSosMessage(message);
+      speechArbiter.speak(
+        `Opened ${opened} with your location message. It has not been sent — you must send it yourself.`,
+        { priority: 'critical', bypassCooldown: true },
+      );
+      return;
+    }
+  }, [
+    emergencyState.isActive,
+    emergencyState.status,
+    emergencyState.cancelCountdown,
+    emergencyState.coordinates,
+    preferences.emergencyNumber,
+    preferences.emergencyContacts,
+    preferences.userName,
+    openPhoneDialer,
+    shareSosMessage,
+  ]);
 
   const toggleMute = () => {
     const nextMute = !isMuted;
@@ -843,16 +959,17 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => triggerEmergency('Direct Header SOS Tap')}
-            className="flex items-center gap-2 px-3 py-2 rounded-xl font-semibold text-xs transition-all"
+            onClick={() => triggerEmergency('Direct header SOS tap')}
+            className="w-10 h-10 flex items-center justify-center rounded-xl font-semibold transition-all"
             style={{
               background: 'rgba(239,68,68,0.15)',
               border: '1px solid rgba(239,68,68,0.3)',
               color: '#f87171',
             }}
+            aria-label="SOS emergency call"
           >
-            <ShieldAlert className="w-4 h-4" />
-            <span className="hidden sm:inline">SOS</span>
+            <ShieldAlert className="w-5 h-5" />
+            <span className="text-xs font-bold">SOS</span>
           </button>
         </div>
       </header>
@@ -1142,6 +1259,7 @@ export default function App() {
                   isOnline={isOnline}
                   keepVideoOnDevice={preferences.keepVideoOnDevice ?? true}
                   keepAudioOnDevice={preferences.keepAudioOnDevice ?? true}
+                  speechLatencyMs={contextAwareSpeechManager.getLastSpeechLatencyMs() ?? undefined}
                 />
               </div>
             )}
@@ -1156,7 +1274,7 @@ export default function App() {
             {/* Tab: Settings */}
             {activeTab === 'settings' && (
               <div className="slide-up">
-                <SettingsScreen />
+                <SettingsScreen preferences={preferences} onUpdatePreferences={updatePreferences} />
               </div>
             )}
           </div>
@@ -1166,7 +1284,6 @@ export default function App() {
       <EmergencyModal
         emergencyState={emergencyState}
         onCancelEmergency={cancelEmergency}
-        onTriggerNow={dispatchEmergencyNow}
       />
     </div>
   );

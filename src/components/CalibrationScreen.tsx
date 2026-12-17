@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Ruler,
   RotateCcw,
@@ -8,10 +8,15 @@ import {
   Camera,
   Send,
   Trash2,
+  AlertTriangle,
+  ChevronRight,
+  Play,
+  StopCircle,
 } from 'lucide-react';
 import {
   CALIBRATABLE_CLASSES,
   distanceCalibrationStore,
+  DistanceCalibrationStore,
   formatSpokenDistance,
   type DistanceCalibrationConfig,
 } from '../services/distanceEstimator';
@@ -25,6 +30,8 @@ interface CalibrationScreenProps {
   onStartCamera: () => void;
 }
 
+const GUIDED_DISTANCES_M = [1, 2, 4];
+
 export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
   trackedObjects,
   isCameraActive,
@@ -33,6 +40,9 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
   const [config, setConfig] = useState<DistanceCalibrationConfig>(() =>
     distanceCalibrationStore.getConfig()
   );
+  const [profileId, setProfileId] = useState<string>(distanceCalibrationStore.getProfileId());
+  const [profiles, setProfiles] = useState<string[]>(DistanceCalibrationStore.listProfileIds());
+
   const [ultrasonic, setUltrasonic] = useState<UltrasonicReading | null>(() =>
     ultrasonicSensorBridge.getFreshReading()
   );
@@ -41,6 +51,10 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
   const [knownDistanceStr, setKnownDistanceStr] = useState<string>('2.0');
   const [simulatedUsStr, setSimulatedUsStr] = useState<string>('1.4');
   const [calibrationToast, setCalibrationToast] = useState<string | null>(null);
+
+  // Guided calibration state
+  const [guidedStep, setGuidedStep] = useState<number | null>(null); // index into GUIDED_DISTANCES_M, null = not started
+  const [guidedSpoken, setGuidedSpoken] = useState<boolean>(false);
 
   useEffect(() => {
     const unsubCfg = distanceCalibrationStore.subscribe(setConfig);
@@ -52,6 +66,10 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
   }, []);
 
   useEffect(() => {
+    setProfiles(DistanceCalibrationStore.listProfileIds());
+  }, []);
+
+  useEffect(() => {
     if (trackedObjects.length > 0 && !trackedObjects.some((t) => t.trackId === selectedTrackId)) {
       setSelectedTrackId(trackedObjects[0].trackId);
     }
@@ -59,11 +77,22 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
 
   const selectedTrack = trackedObjects.find((t) => t.trackId === selectedTrackId) ?? trackedObjects[0];
 
+  const showToast = (msg: string, ms = 4500) => {
+    setCalibrationToast(msg);
+    setTimeout(() => setCalibrationToast(null), ms);
+  };
+
+  const handleSwitchProfile = () => {
+    distanceCalibrationStore.setProfile(profileId);
+    setProfiles(DistanceCalibrationStore.listProfileIds());
+    showToast(`Calibration profile switched to ${profileId}.`);
+  };
+
   const handleCalibrateFromDetection = () => {
     if (!selectedTrack) return;
     const knownDist = parseFloat(knownDistanceStr);
     if (!Number.isFinite(knownDist) || knownDist < 0.3 || knownDist > 20) {
-      setCalibrationToast('Enter a valid distance between 0.3 and 20 metres.');
+      showToast('Enter a valid distance between 0.3 and 20 metres.', 3500);
       return;
     }
     const newFocal = distanceCalibrationStore.calibrateFromDetection(
@@ -73,12 +102,11 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
     );
     const spokenDist = formatSpokenDistance(knownDist);
     const msg = `Calibrated on ${selectedTrack.label} at ${spokenDist} (focal factor ${newFocal.toFixed(2)}).`;
-    setCalibrationToast(msg);
+    showToast(msg);
     speechArbiter.speak(`Distance calibrated using ${selectedTrack.label}, ${spokenDist}.`, {
       priority: 'confirm',
       bypassCooldown: true,
     });
-    setTimeout(() => setCalibrationToast(null), 4500);
   };
 
   const handlePushTestUltrasonic = () => {
@@ -92,6 +120,55 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
       confidence: 0.98,
       valid: true,
     });
+  };
+
+  // ---- Guided calibration: 1 m, 2 m, 4 m per camera and mount ----
+  const guidedDistance = guidedStep != null ? GUIDED_DISTANCES_M[guidedStep] : null;
+  const nextStep = guidedStep != null && guidedStep + 1 < GUIDED_DISTANCES_M.length ? guidedStep + 1 : null;
+  const distanceStr = guidedDistance != null ? String(guidedDistance) : knownDistanceStr;
+
+  const startGuidedCalibration = () => {
+    setGuidedStep(0);
+    setGuidedSpoken(false);
+  };
+
+  const speakGuidedPrompt = () => {
+    if (guidedStep == null || guidedSpoken) return;
+    const d = GUIDED_DISTANCES_M[guidedStep];
+    const more = nextStep != null ? ` After that, ${GUIDED_DISTANCES_M[nextStep]} metres.` : '';
+    speechArbiter.speak(
+      `Calibration step ${guidedStep + 1} of ${GUIDED_DISTANCES_M.length}. Place a reference object ${d} metres straight ahead, then tap Calibrate.${more}`,
+      { priority: 'important', bypassCooldown: true }
+    );
+    setGuidedSpoken(true);
+  };
+
+  const handleGuidedCalibrate = () => {
+    if (!selectedTrack || guidedStep == null) return;
+    const d = GUIDED_DISTANCES_M[guidedStep];
+    const newFocal = distanceCalibrationStore.calibrateFromDetection(
+      selectedTrack.label,
+      selectedTrack.bbox.height,
+      d
+    );
+    const spokenDist = formatSpokenDistance(d);
+    showToast(`Guided calibration: ${selectedTrack.label} at ${spokenDist} (focal ${newFocal.toFixed(2)}).`);
+    speechArbiter.speak(`Calibrated at ${spokenDist}.`, {
+      priority: 'confirm',
+      bypassCooldown: true,
+    });
+    if (nextStep != null) {
+      setGuidedStep(nextStep);
+      setGuidedSpoken(false);
+      setTimeout(speakGuidedPrompt, 1200);
+    } else {
+      setGuidedStep(null);
+      speechArbiter.speak(
+        `Guided calibration complete for profile ${profileId}. Focal factor ${newFocal.toFixed(2)} saved.`,
+        { priority: 'confirm', bypassCooldown: true }
+      );
+      showToast(`Guided calibration complete for profile ${profileId}.`);
+    }
   };
 
   const approxVerticalFovDeg = Math.round(
@@ -114,7 +191,8 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
               Distance Calibration & Reference Sizes
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Tune bounding-box distance estimation per camera lens & object class
+              Tune bounding-box distance estimation per camera lens & object class. Calibration is saved
+              per camera and mount profile.
             </p>
           </div>
         </div>
@@ -123,8 +201,7 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
           type="button"
           onClick={() => {
             distanceCalibrationStore.reset();
-            setCalibrationToast('Calibration reset to defaults.');
-            setTimeout(() => setCalibrationToast(null), 3000);
+            showToast('Calibration reset to defaults.');
           }}
           className="btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-xs"
         >
@@ -142,6 +219,170 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
           <span>{calibrationToast}</span>
         </div>
       )}
+
+      {/* Profile selection */}
+      <div
+        className="rounded-xl p-4 space-y-4"
+        style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Camera &amp; mount profile
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              Calibration (focal length and reference heights) is saved per profile, e.g.
+              {`esp32-front`} or {`phone-rear`}.
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label htmlFor="calib-profile" className="text-[11px] uppercase font-semibold block mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Profile
+            </label>
+            <select
+              id="calib-profile"
+              value={profileId}
+              onChange={(e) => setProfileId(e.target.value)}
+              className="input-field w-full px-3 py-2 text-xs"
+            >
+              {profiles.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+              <option value="__new__">New profile…</option>
+            </select>
+          </div>
+          {profileId === '__new__' && (
+            <div>
+              <label htmlFor="calib-new-profile" className="text-[11px] uppercase font-semibold block mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                New profile id (camera-mount)
+              </label>
+              <input
+                id="calib-new-profile"
+                value={profileId}
+                onChange={(e) => setProfileId(e.target.value)}
+                placeholder="e.g. esp32-front"
+                className="input-field w-full px-3 py-2 text-xs"
+              />
+            </div>
+          )}
+          <div className="flex items-end">
+            <button
+              type="button"
+              disabled={profileId === distanceCalibrationStore.getProfileId() || profileId === '__new__'}
+              onClick={handleSwitchProfile}
+              className="btn-primary w-full py-2 px-3 text-xs disabled:opacity-40"
+            >
+              Switch profile
+            </button>
+          </div>
+        </div>
+        <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          Active profile: <strong>{distanceCalibrationStore.getProfileId()}</strong> · last calibrated{' '}
+          {config.lastCalibratedAt ? new Date(config.lastCalibratedAt).toLocaleString() : 'never'}
+          {config.lastCalibrationNote && ` — ${config.lastCalibrationNote}`}
+        </p>
+      </div>
+
+      {/* Guided calibration: 1 m / 2 m / 4 m */}
+      <div
+        className="rounded-xl p-4 space-y-4"
+        style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-xs font-semibold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+              <AlertTriangle className="w-3.5 h-3.5" style={{ color: '#fbbf24' }} />
+              Guided calibration (experimental)
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              Spoken step by step: place a known object at 1 m, 2 m, then 4 m and calibrate at each
+              distance. Saved to the active profile.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex gap-2">
+          {GUIDED_DISTANCES_M.map((d) => (
+            <button
+              key={d}
+              type="button"
+              disabled={!isCameraActive || trackedObjects.length === 0}
+              className={`px-3 py-2 rounded-lg text-xs font-semibold transition-all border ${
+                guidedStep != null && GUIDED_DISTANCES_M[guidedStep] === d
+                  ? 'bg-yellow-400 text-black border-transparent'
+                  : guidedStep == null
+                  ? 'border bg-transparent'
+                  : 'border bg-transparent opacity-50'
+              }`}
+            >
+              {d} m
+            </button>
+          ))}
+        </div>
+
+        {!isCameraActive && (
+          <button
+            type="button"
+            onClick={onStartCamera}
+            className="btn-primary flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            Start Camera
+          </button>
+        )}
+
+        {guidedStep == null ? (
+          <div className="flex items-end">
+            <button
+              type="button"
+              disabled={!isCameraActive || trackedObjects.length === 0}
+              onClick={startGuidedCalibration}
+              className="btn-primary w-auto py-2 px-4 text-xs disabled:opacity-40"
+            >
+              <Play className="w-3.5 h-3.5" /> Start guided calibration
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="pt-1 border-t" style={{ borderColor: 'var(--border)' }}>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Step {guidedStep + 1} of {GUIDED_DISTANCES_M.length}
+                </span>
+                <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Place object {guidedDistance} m ahead
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  In view: {selectedTrack ? `${selectedTrack.label} · ${formatSpokenDistance(selectedTrack.distanceMeters)}` : 'none'}
+                </span>
+                <button
+                  type="button"
+                  onClick={speakGuidedPrompt}
+                  className="btn-ghost flex items-center gap-1 px-2 py-1 text-[11px]"
+                >
+                  <Play className="w-3 h-3" /> Repeat prompt
+                </button>
+              </div>
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                disabled={!selectedTrack}
+                onClick={handleGuidedCalibrate}
+                className="btn-primary w-full py-2 px-4 text-xs disabled:opacity-40"
+              >
+                <StopCircle className="w-3.5 h-3.5" /> Calibrate at {guidedDistance} m
+              </button>
+            </div>
+          </>
+        )}
+      </div>
 
       {/* One-Tap Live Calibration */}
       <div
@@ -203,7 +444,7 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
               min="0.3"
               max="20"
               step="0.1"
-              value={knownDistanceStr}
+              value={distanceStr}
               onChange={(e) => setKnownDistanceStr(e.target.value)}
               className="input-field w-full px-3 py-2 text-xs"
             />
@@ -212,7 +453,7 @@ export const CalibrationScreen: React.FC<CalibrationScreenProps> = ({
           <div className="flex items-end">
             <button
               type="button"
-              disabled={!selectedTrack}
+              disabled={!selectedTrack || guidedStep != null}
               onClick={handleCalibrateFromDetection}
               className="btn-primary w-full py-2 px-3 text-xs disabled:opacity-40"
             >

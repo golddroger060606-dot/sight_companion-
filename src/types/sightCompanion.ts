@@ -149,24 +149,28 @@ export interface AgentTask {
   completedAt?: number;
 }
 
+export type EmergencyStatus = 'idle' | 'countdown' | 'dialerOpened' | 'smsPrepared';
+
 export interface EmergencyState {
   isActive: boolean;
   triggeredAt: number | null;
   cancelCountdown: number;
   reason: string;
   coordinates: { lat: number; lng: number } | null;
-  contactsNotified: string[];
-  caregiverStreamActive: boolean;
+  status: EmergencyStatus;
+}
+
+export interface EmergencyContact {
+  name: string;
+  phone: string;
 }
 
 export interface UserPreferences {
   userName: string;
   visualCondition: 'total_blindness' | 'low_vision' | 'tunnel_vision' | 'legally_blind';
-  emergencyContact: {
-    name: string;
-    phone: string;
-    relationship: string;
-  };
+  emergencyContacts: EmergencyContact[];
+  emergencyNumber: string;
+  emergencyConsent: boolean;
   preferredWakeWord: string;
   verbosity: 'minimal' | 'standard' | 'detailed';
   speechRate: number;
@@ -179,6 +183,8 @@ export interface UserPreferences {
   keepVideoOnDevice: boolean;
   keepAudioOnDevice: boolean;
   safetyAgreed: boolean;
+  /** Experimental free-space / unknown-obstacle alerts (off by default). */
+  freeSpaceAlertsEnabled: boolean;
 }
 
 export interface PrimaryUserSession {

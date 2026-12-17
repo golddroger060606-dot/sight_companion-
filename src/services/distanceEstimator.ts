@@ -4,11 +4,8 @@ import type {
   UltrasonicReading,
   VisionDirection,
 } from '../types/sightCompanion';
-
-export interface ClassReferenceSize {
-  heightM: number;
-  widthM: number;
-}
+import type { ClassReferenceSize } from './detectionConfig';
+export type { ClassReferenceSize } from './detectionConfig';
 
 /**
  * Real-world reference dimensions (in metres) for common obstacle and COCO classes.
@@ -49,6 +46,16 @@ export const CLASS_REFERENCE_SIZES: Record<string, ClassReferenceSize> = {
 
 export const DEFAULT_REFERENCE_SIZE: ClassReferenceSize = { heightM: 0.75, widthM: 0.5 };
 
+/**
+ * Seeds or merges reference sizes from a loaded model config so custom-trained
+ * models can provide their own per-class dimensions without code changes.
+ */
+export function configureReferenceSizes(sizes: Record<string, ClassReferenceSize>): void {
+  for (const [label, size] of Object.entries(sizes)) {
+    CLASS_REFERENCE_SIZES[label.toLowerCase()] = size;
+  }
+}
+
 export const CALIBRATABLE_CLASSES = [
   'person',
   'chair',
@@ -71,25 +78,54 @@ export interface DistanceCalibrationConfig {
   lastCalibrationNote: string | null;
 }
 
-const STORAGE_KEY = 'sight_companion_distance_calibration';
+const STORAGE_KEY_BASE = 'sight_companion_distance_calibration';
 const DEFAULT_FOCAL_LENGTH_NORM = 0.9; // ~58 deg vertical FOV typical on mobile rear cameras
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-class DistanceCalibrationStore {
+export class DistanceCalibrationStore {
+  private storageKey: string;
   private config: DistanceCalibrationConfig;
   private listeners: Set<(cfg: DistanceCalibrationConfig) => void> = new Set();
 
-  constructor() {
+  constructor(profileId: string = 'default') {
+    this.storageKey = `${STORAGE_KEY_BASE}:${profileId}`;
     this.config = this.load();
+  }
+
+  /** Switches the active camera + mount profile; calibration is saved per profile. */
+  public setProfile(profileId: string): void {
+    const next = `${STORAGE_KEY_BASE}:${profileId}`;
+    if (next === this.storageKey) return;
+    this.storageKey = next;
+    this.config = this.load();
+    this.persist();
+  }
+
+  public getProfileId(): string {
+    return this.storageKey.replace(`${STORAGE_KEY_BASE}:`, '');
+  }
+
+  /** Lists saved camera + mount calibration profile ids. */
+  public static listProfileIds(): string[] {
+    if (typeof localStorage === 'undefined') return [];
+    const ids: string[] = [];
+    const prefix = `${STORAGE_KEY_BASE}:`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix)) {
+        ids.push(key.slice(prefix.length));
+      }
+    }
+    return ids.sort();
   }
 
   private load(): DistanceCalibrationConfig {
     try {
       if (typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(this.storageKey);
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<DistanceCalibrationConfig>;
           return {
@@ -120,7 +156,7 @@ class DistanceCalibrationStore {
   private persist(): void {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
+        localStorage.setItem(this.storageKey, JSON.stringify(this.config));
       }
     } catch {
       // Ignore storage errors

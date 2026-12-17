@@ -1,6 +1,11 @@
+import {
+  type DetectionConfig,
+  DEFAULT_DETECTION_CONFIG,
+} from './detectionConfig';
 import type { HazardDetection, UserPreferences } from '../types/sightCompanion';
 import { speechArbiter, type SpeechPriority } from './audioService';
 import { formatSpokenDistance } from './distanceEstimator';
+import { diagnosticsService } from './diagnosticsService';
 
 interface TrackedAnnouncementState {
   trackKey: string;
@@ -17,16 +22,32 @@ const PER_OBJECT_COOLDOWN_MS = {
   ambient: 25000,
 };
 
+const LATENCY_TARGET_MS = 700;
+
 /**
  * Local Spatial & Obstacle Warning Engine
  *
- * Driven exclusively by on-device YOLOv8n tracking + calibrated distance/ultrasonic fusion.
+ * Driven exclusively by on-device YOLO tracking + calibrated distance/ultrasonic fusion.
  * Enforces per-object cooldowns, verbosity levels, priority queueing, and "about X metres" phrasing.
+ *
+ * Speech latency: detection-to-speech latency (frame timestamp to utterance start) is measured
+ * for every spoken alert, logged to Diagnostics, and exposed via getLastSpeechLatencyMs().
+ * Target: < 700 ms from frame to speech start.
  */
 class ContextAwareSpeechManager {
   private announcedTracks: Map<string, TrackedAnnouncementState> = new Map();
   private currentActiveGoal: string | null = null;
   private lastGlobalWarningTime = 0;
+  private lastSpeechLatencyMs: number | null = null;
+  private config: DetectionConfig = DEFAULT_DETECTION_CONFIG;
+
+  public setModelConfig(config: DetectionConfig) {
+    this.config = config;
+  }
+
+  public getLastSpeechLatencyMs(): number | null {
+    return this.lastSpeechLatencyMs;
+  }
 
   public setActiveGoal(goal: string | null) {
     this.currentActiveGoal = goal ? goal.toLowerCase().trim() : null;
@@ -48,25 +69,26 @@ class ContextAwareSpeechManager {
       return `${hazard.label}, ${hazard.direction} at ${clockPart}, ${spokenDist}.`;
     }
 
+    // Critical alerts use very short, preemptive phrases: "Stop. Person ahead."
+    if (isCritical) {
+      const approachWord = hazard.isApproaching ? ' approaching' : '';
+      if (verbosity === 'minimal') {
+        return `Stop. ${hazard.label}${approachWord}.`;
+      }
+      return `Stop. ${hazard.label}${approachWord} ${hazard.direction}.`;
+    }
+
     if (verbosity === 'minimal') {
-      return isCritical
-        ? `Stop. ${hazard.label}, ${spokenDist}.`
-        : `${hazard.label}, ${spokenDist}.`;
+      return `${hazard.label}, ${spokenDist}.`;
     }
 
     if (verbosity === 'detailed') {
       const approachWord = hazard.isApproaching ? ' approaching' : '';
       const confPct = Math.round(hazard.confidence * 100);
-      return isCritical
-        ? `Stop. ${hazard.label}${approachWord} ${hazard.direction} at ${clockPart}, ${spokenDist}, ${confPct} percent confidence.`
-        : `${hazard.isApproaching ? 'Caution. ' : ''}${hazard.label}${approachWord} ${hazard.direction} at ${clockPart}, ${spokenDist}, ${confPct} percent confidence.`;
+      return `${hazard.isApproaching ? 'Caution. ' : ''}${hazard.label}${approachWord} ${hazard.direction} at ${clockPart}, ${spokenDist}, ${confPct} percent confidence.`;
     }
 
     // Standard verbosity
-    if (isCritical) {
-      const approachWord = hazard.isApproaching ? ' approaching' : '';
-      return `Stop. ${hazard.label}${approachWord} ${hazard.direction} at ${clockPart}, ${spokenDist}.`;
-    }
     if (hazard.isApproaching) {
       return `Caution. ${hazard.label} approaching ${hazard.direction} at ${clockPart}, ${spokenDist}.`;
     }
@@ -104,12 +126,23 @@ class ContextAwareSpeechManager {
 
     const isStandingStill = userVelocityKmh !== null && userVelocityKmh <= 0.5;
 
+    const isVehicle = (label: string) => this.config.classes.vehicle.includes(label.toLowerCase());
+
     const relevantHazards = hazards.filter((h) => {
       if (h.confidence < 0.4) return false;
       if (this.currentActiveGoal && h.label.toLowerCase().includes(this.currentActiveGoal)) {
         return true;
       }
       if (h.severity === 'critical' || h.isApproaching) {
+        return true;
+      }
+      // Vehicles are announced from the earliest reliable distance so the user
+      // gets maximum lead time, up to the configured announce range.
+      if (
+        isVehicle(h.label) &&
+        h.distanceMeters <= this.config.vehicleAnnounceMaxDistanceM &&
+        h.severity !== 'info'
+      ) {
         return true;
       }
       if (!isStandingStill && h.distanceMeters <= 2.8 && (h.direction === 'ahead' || h.severity === 'important')) {
@@ -182,6 +215,17 @@ class ContextAwareSpeechManager {
 
     if (spoke) {
       this.lastGlobalWarningTime = now;
+      // Detection-to-speech latency: frame time to speech dispatch.
+      this.lastSpeechLatencyMs = Number.isFinite(top.timestamp) ? now - top.timestamp : null;
+      const latency = this.lastSpeechLatencyMs;
+      if (latency !== null) {
+        const level = latency > LATENCY_TARGET_MS ? 'warning' : 'info';
+        diagnosticsService.record(
+          level,
+          'audio',
+          `Detection-to-speech latency ${latency} ms for '${top.label}' (${top.severity}); target < ${LATENCY_TARGET_MS} ms`
+        );
+      }
       this.announcedTracks.set(trackKey, {
         trackKey,
         label: top.label,
@@ -199,6 +243,7 @@ class ContextAwareSpeechManager {
     this.announcedTracks.clear();
     this.currentActiveGoal = null;
     this.lastGlobalWarningTime = 0;
+    this.lastSpeechLatencyMs = null;
   }
 }
 

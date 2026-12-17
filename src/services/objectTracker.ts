@@ -7,6 +7,12 @@ import type {
   VisionDirection,
 } from '../types/sightCompanion';
 import { formatSpokenDistance, resolveObstacleDistance } from './distanceEstimator';
+import {
+  DetectionConfig,
+  clampUserSpeedMps,
+  computeTtcSeconds,
+  DEFAULT_DETECTION_CONFIG,
+} from './detectionConfig';
 
 interface TrackHistorySample {
   timestamp: number;
@@ -32,10 +38,11 @@ interface InternalTrack {
   missedFrames: number;
   lastSeenAt: number;
   history: TrackHistorySample[];
+  /** Raw severities observed over the last N frames, for hysteresis escalation. */
+  severityHistory: ('critical' | 'important' | 'info')[];
+  /** Earliest time at which the severity may drop (escalation lock). */
+  severityLockedUntilMs: number;
 }
-
-const VEHICLE_CLASSES = new Set(['car', 'truck', 'bus', 'motorcycle', 'bicycle', 'train']);
-const PERSON_CLASSES = new Set(['person']);
 
 function computeIoU(a: NormalizedBoundingBox, b: NormalizedBoundingBox): number {
   const ix1 = Math.max(a.x, b.x);
@@ -78,49 +85,69 @@ export function classifySpatialPosition(bbox: NormalizedBoundingBox): {
   return { direction, clockPosition };
 }
 
+/**
+ * Time-to-contact based severity.
+ *
+ * TTC = distance / closing speed; closing speed = user walking speed plus the
+ * object's measured approach rate (0 when unknown).
+ *
+ * Persons/obstacles ahead: critical TTC <= 3 s, important <= 6 s.
+ * Vehicles: critical TTC <= 6 s, important <= 10 s.
+ * Minimum distance floor: any obstacle ahead < 1.5 m is critical.
+ */
 export function computeSeverity(
   label: string,
   direction: VisionDirection,
   distanceMeters: number,
-  isApproaching: boolean
+  closingSpeedMps: number,
+  isApproaching: boolean,
+  config: DetectionConfig
 ): 'critical' | 'important' | 'info' {
   const lower = label.toLowerCase();
-  const isVehicle = VEHICLE_CLASSES.has(lower);
-
-  if (isVehicle) {
-    if (direction === 'ahead' && (distanceMeters <= 3.0 || (isApproaching && distanceMeters <= 5.0))) {
-      return 'critical';
-    }
-    if (distanceMeters <= 4.5 || isApproaching) {
-      return 'important';
-    }
-    return 'info';
-  }
+  const isVehicle = config.classes.vehicle.includes(lower);
+  const ttcSec = computeTtcSeconds(distanceMeters, closingSpeedMps);
 
   if (direction === 'ahead') {
-    if (distanceMeters <= 1.3 || (isApproaching && distanceMeters <= 2.0)) {
+    // Minimum distance floor: anything very close ahead is critical regardless of TTC.
+    if (distanceMeters < config.severity.obstacleAheadMinDistanceCriticalM) {
       return 'critical';
     }
-    if (distanceMeters <= 2.8 || isApproaching) {
-      return 'important';
+
+    if (isVehicle) {
+      if (ttcSec <= config.severity.vehicleAheadCriticalTtcSec) return 'critical';
+      if (ttcSec <= config.severity.vehicleAheadImportantTtcSec) return 'important';
+    } else {
+      if (ttcSec <= config.severity.personObstacleAheadCriticalTtcSec) return 'critical';
+      if (ttcSec <= config.severity.personObstacleAheadImportantTtcSec) return 'important';
     }
     return 'info';
   }
 
   // Left or right flanks
-  if (distanceMeters <= 0.9 || (isApproaching && distanceMeters <= 1.5)) {
+  if (distanceMeters <= config.severity.flankCriticalM) {
     return 'critical';
   }
-  if (distanceMeters <= 1.8) {
+  if (isApproaching && distanceMeters <= config.severity.flankApproachingCriticalM) {
+    return 'critical';
+  }
+  if (distanceMeters <= config.severity.flankImportantM) {
     return 'important';
   }
   return 'info';
 }
 
-function mapLabelToCategory(label: string): HazardDetection['category'] {
+function isVehicleClass(label: string, config: DetectionConfig): boolean {
+  return config.classes.vehicle.includes(label.toLowerCase());
+}
+
+function isPersonClass(label: string, config: DetectionConfig): boolean {
+  return config.classes.person.includes(label.toLowerCase());
+}
+
+function mapLabelToCategory(label: string, config: DetectionConfig): HazardDetection['category'] {
   const lower = label.toLowerCase();
-  if (PERSON_CLASSES.has(lower)) return 'person';
-  if (VEHICLE_CLASSES.has(lower)) return 'vehicle';
+  if (isPersonClass(label, config)) return 'person';
+  if (isVehicleClass(label, config)) return 'vehicle';
   return 'obstacle';
 }
 
@@ -144,13 +171,27 @@ export class ObjectTracker {
   private nextNumericId = 1;
   private readonly maxMissedFrames = 5;
   private readonly maxAgeMs = 1400;
+  private readonly config: DetectionConfig;
+
+  constructor(config: DetectionConfig = DEFAULT_DETECTION_CONFIG) {
+    this.config = config;
+  }
+
+  public setUserSpeedMps(speedMps: number): void {
+    // Stored on the config is not thread-safe friendly; keep a local override.
+    this.userSpeedOverrideMps = clampUserSpeedMps(speedMps, this.config);
+  }
+
+  private userSpeedOverrideMps: number = DEFAULT_DETECTION_CONFIG.userSpeed.defaultMps;
 
   public update(
     detections: RawYoloDetection[],
     timestampMs: number,
     ultrasonicReading: UltrasonicReading | null,
-    frameAspectRatio: number = 16 / 9
+    frameAspectRatio: number = 16 / 9,
+    userSpeedMps?: number
   ): TrackedObject[] {
+    const userSpeed = clampUserSpeedMps(userSpeedMps ?? this.userSpeedOverrideMps, this.config);
     const activeTracks = Array.from(this.tracks.values());
     const matchedTrackIds = new Set<string>();
     const matchedDetIndices = new Set<number>();
@@ -224,7 +265,17 @@ export class ObjectTracker {
       const { isApproaching, approachRateMps } = this.computeApproach(trk.history);
       trk.isApproaching = isApproaching;
       trk.approachRateMps = approachRateMps;
-      trk.severity = computeSeverity(trk.label, direction, smoothedDist, isApproaching);
+
+      const closingSpeedMps = userSpeed + Math.max(0, approachRateMps);
+      const rawSeverity = computeSeverity(
+        trk.label,
+        direction,
+        smoothedDist,
+        closingSpeedMps,
+        trk.isApproaching,
+        this.config
+      );
+      trk.severity = this.applyHysteresis(trk, rawSeverity, timestampMs);
     }
 
     // Create new tracks for unmatched detections
@@ -242,7 +293,8 @@ export class ObjectTracker {
         ultrasonicReading,
         frameAspectRatio
       );
-      const severity = computeSeverity(det.label, direction, distanceMeters, false);
+      const closingSpeedMps = userSpeed; // approach rate unknown on first frame
+      const severity = computeSeverity(det.label, direction, distanceMeters, closingSpeedMps, false, this.config);
 
       this.tracks.set(trackId, {
         trackId,
@@ -261,6 +313,8 @@ export class ObjectTracker {
         framesTracked: 1,
         missedFrames: 0,
         lastSeenAt: timestampMs,
+        severityHistory: [severity],
+        severityLockedUntilMs: 0,
         history: [
           {
             timestamp: timestampMs,
@@ -309,6 +363,51 @@ export class ObjectTracker {
       });
   }
 
+  /**
+   * Hysteresis:
+   * - a raw severity must hold for 2 of 3 frames before escalating
+   * - a severity cannot drop for 1 s once reached
+   */
+  private applyHysteresis(
+    trk: InternalTrack,
+    rawSeverity: 'critical' | 'important' | 'info',
+    now: number
+  ): 'critical' | 'important' | 'info' {
+    const { hysteresis } = this.config;
+    trk.severityHistory.push(rawSeverity);
+    if (trk.severityHistory.length > hysteresis.historyFrameCount) {
+      trk.severityHistory.shift();
+    }
+
+    const order: Record<'critical' | 'important' | 'info', number> = { critical: 2, important: 1, info: 0 };
+    const current = order[trk.severity];
+    const raw = order[rawSeverity];
+
+    // Cannot drop while locked. A higher confirmed severity may still escalate.
+    if (now < trk.severityLockedUntilMs) {
+      if (raw > current) {
+        const holdCount = trk.severityHistory.filter((s) => order[s] >= raw).length;
+        if (holdCount >= hysteresis.escalationHoldFrames) {
+          trk.severityLockedUntilMs = now + hysteresis.minHoldMs;
+          return rawSeverity;
+        }
+      }
+      return trk.severity;
+    }
+
+    if (raw > current) {
+      const holdCount = trk.severityHistory.filter((s) => s === rawSeverity).length;
+      if (holdCount >= hysteresis.escalationHoldFrames) {
+        trk.severityLockedUntilMs = now + hysteresis.minHoldMs;
+        return rawSeverity;
+      }
+      return trk.severity;
+    }
+
+    // Lock expired: allow de-escalation to the raw severity.
+    return rawSeverity;
+  }
+
   private computeApproach(history: TrackHistorySample[]): {
     isApproaching: boolean;
     approachRateMps: number;
@@ -334,12 +433,20 @@ export class ObjectTracker {
     };
   }
 
+  public getConfig(): DetectionConfig {
+    return this.config;
+  }
+
   public reset(): void {
     this.tracks.clear();
+    this.nextNumericId = 1;
   }
 }
 
-export function trackedObjectsToHazards(tracks: TrackedObject[]): HazardDetection[] {
+export function trackedObjectsToHazards(
+  tracks: TrackedObject[],
+  config: DetectionConfig = DEFAULT_DETECTION_CONFIG
+): HazardDetection[] {
   return tracks.map((t) => {
     const spokenDist = formatSpokenDistance(t.distanceMeters);
     const posText = t.direction === 'ahead' ? `ahead at ${t.clockPosition} o'clock` : `${t.direction} at ${t.clockPosition} o'clock`;
@@ -349,7 +456,7 @@ export function trackedObjectsToHazards(tracks: TrackedObject[]): HazardDetectio
       id: t.trackId,
       trackId: t.trackId,
       label: t.label,
-      category: mapLabelToCategory(t.label),
+      category: mapLabelToCategory(t.label, config),
       severity: t.severity,
       distanceMeters: t.distanceMeters,
       distanceSource: t.distanceSource,

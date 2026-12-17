@@ -5,14 +5,21 @@ import type {
   TrackedObject,
 } from '../types/sightCompanion';
 import { speechArbiter } from './audioService';
+import { contextAwareSpeechManager } from './contextAwareSpeechManager';
 import { diagnosticsService } from './diagnosticsService';
 import { ObjectTracker, trackedObjectsToHazards } from './objectTracker';
+import { configureReferenceSizes } from './distanceEstimator';
 import { ultrasonicSensorBridge } from './ultrasonicSensor';
+import { loadModelConfig, DEFAULT_DETECTION_CONFIG } from './modelConfig';
+import { estimateFreeSpace, type FreeSpaceEstimate } from './freeSpaceEstimator';
+import type { DetectionConfig } from './detectionConfig';
 
 export interface LocalVisionFrameOutput {
   tracks: TrackedObject[];
   hazards: HazardDetection[];
   metrics: DetectorMetrics;
+  freeSpace: FreeSpaceEstimate | null;
+  modelConfigLoaded: boolean;
 }
 
 type VisionUpdateListener = (output: LocalVisionFrameOutput) => void;
@@ -29,7 +36,8 @@ export class LocalVisionEngine {
   private isWorkerReady = false;
   private isFrameInFlight = false;
 
-  private tracker = new ObjectTracker();
+  private modelConfig: DetectionConfig = structuredClone(DEFAULT_DETECTION_CONFIG);
+  private tracker = new ObjectTracker(this.modelConfig);
   private visionListeners: Set<VisionUpdateListener> = new Set();
   private metricsListeners: Set<MetricsListener> = new Set();
 
@@ -38,8 +46,13 @@ export class LocalVisionEngine {
   private hasSpokenReducedMode = false;
   private lastAspectRatio = 16 / 9;
 
+  private freeSpaceEnabled = false;
+  private userSpeedMps = DEFAULT_DETECTION_CONFIG.userSpeed.defaultMps;
+
   private latestTracks: TrackedObject[] = [];
   private latestHazards: HazardDetection[] = [];
+  private latestFreeSpace: FreeSpaceEstimate | null = null;
+  private modelConfigLoaded = false;
 
   private metrics: DetectorMetrics = {
     fps: 0,
@@ -82,12 +95,70 @@ export class LocalVisionEngine {
     return this.latestHazards;
   }
 
+  public getLatestFreeSpace(): FreeSpaceEstimate | null {
+    return this.latestFreeSpace;
+  }
+
+  public getModelConfig(): DetectionConfig {
+    return this.modelConfig;
+  }
+
+  public isModelConfigLoaded(): boolean {
+    return this.modelConfigLoaded;
+  }
+
+  public setFreeSpaceEnabled(enabled: boolean): void {
+    this.freeSpaceEnabled = enabled;
+    if (!enabled) {
+      this.latestFreeSpace = null;
+    }
+  }
+
+  public getFreeSpaceEnabled(): boolean {
+    return this.freeSpaceEnabled;
+  }
+
+  /** Walking speed in km/h (from GPS / step detection); converted to m/s internally. */
+  public setUserSpeedKmh(speedKmh: number | null): void {
+    this.userSpeedMps = speedKmh != null ? Math.max(0, speedKmh) / 3.6 : DEFAULT_DETECTION_CONFIG.userSpeed.defaultMps;
+  }
+
+  public getUserSpeedMps(): number {
+    return this.userSpeedMps;
+  }
+
   public async ensureStarted(): Promise<void> {
     if (this.worker && (this.isWorkerReady || this.isInitializing)) {
       return;
     }
 
     this.isInitializing = true;
+    this.updateMetrics({
+      backend: 'initializing',
+      modelLoaded: false,
+      statusMessage: 'Loading detection model config…',
+    });
+
+    // Load the model config (labels, reference sizes, severity rules). Falls back
+    // to the embedded YOLOv8n COCO-80 config if the file is unavailable.
+    try {
+      this.modelConfig = await loadModelConfig();
+      this.modelConfigLoaded = true;
+      this.tracker = new ObjectTracker(this.modelConfig);
+      contextAwareSpeechManager.setModelConfig(this.modelConfig);
+      configureReferenceSizes(this.modelConfig.referenceSizes);
+      diagnosticsService.recordInfo(
+        'detector',
+        `Model config loaded: ${this.modelConfig.labels.length} labels (${this.modelConfig.classes.vehicle.join(', ')} vehicles).`
+      );
+    } catch {
+      this.modelConfigLoaded = false;
+      diagnosticsService.recordWarning(
+        'detector',
+        'Model config unavailable; using embedded defaults.'
+      );
+    }
+
     this.updateMetrics({
       backend: 'initializing',
       modelLoaded: false,
@@ -141,12 +212,23 @@ export class LocalVisionEngine {
           rawDetections,
           msg.timestamp || Date.now(),
           ultrasonic,
-          this.lastAspectRatio
+          this.lastAspectRatio,
+          this.userSpeedMps
         );
-        const hazards = trackedObjectsToHazards(tracks);
+        const hazards = trackedObjectsToHazards(tracks, this.modelConfig);
 
         this.latestTracks = tracks;
         this.latestHazards = hazards;
+
+        if (this.freeSpaceEnabled) {
+          this.latestFreeSpace = estimateFreeSpace(
+            tracks,
+            this.modelConfig.freeSpace?.centralMinX ?? 0.33,
+            this.modelConfig.freeSpace?.centralMaxX ?? 0.67
+          );
+        } else {
+          this.latestFreeSpace = null;
+        }
 
         const nextMetrics: DetectorMetrics = {
           fps,
@@ -164,7 +246,13 @@ export class LocalVisionEngine {
         this.metrics = nextMetrics;
         this.metricsListeners.forEach((cb) => cb(nextMetrics));
 
-        const output: LocalVisionFrameOutput = { tracks, hazards, metrics: nextMetrics };
+        const output: LocalVisionFrameOutput = {
+          tracks,
+          hazards,
+          metrics: nextMetrics,
+          freeSpace: this.latestFreeSpace,
+          modelConfigLoaded: this.modelConfigLoaded,
+        };
         this.visionListeners.forEach((cb) => cb(output));
         return;
       }
@@ -197,6 +285,7 @@ export class LocalVisionEngine {
       modelUrl: '/models/yolov8n.onnx',
       scoreThreshold: 0.35,
       iouThreshold: 0.45,
+      labels: this.modelConfig.labels,
     });
   }
 
@@ -307,6 +396,7 @@ export class LocalVisionEngine {
     this.tracker.reset();
     this.latestTracks = [];
     this.latestHazards = [];
+    this.latestFreeSpace = null;
     if (this.worker) {
       try {
         this.worker.postMessage({ type: 'DISPOSE' });
